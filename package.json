@@ -13,7 +13,10 @@
     "start": "next start",
     "lint": "eslint",
     "check": "prettier . --check",
-    "format": "prettier . --write"
+    "format": "prettier . --write",
+    "fork:setup": "bash scripts/setup-fork.sh",
+    "baseline:worktree": "bash scripts/setup-baseline-worktree.sh",
+    "baseline:init": "node scripts/init-baseline-run.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.23",

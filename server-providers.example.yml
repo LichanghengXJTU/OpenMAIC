@@ -1,0 +1,26 @@
+# Copy this file to server-providers.yml and replace placeholder values locally.
+# Keep secrets only in server-providers.yml, which is gitignored.
+#
+# Baseline v1 defaults:
+# - Keep DEFAULT_MODEL in .env.local or your shell env
+# - generationMode=lesson
+# - generationBudgetLevel=low
+# - web search disabled unless you explicitly enable it for a later comparison run
+# - PDF provider=unpdf
+#
+# Example:
+#   DEFAULT_MODEL=openai:gpt-5-mini
+
+providers:
+  openai:
+    apiKey: sk-replace-me
+    baseUrl: https://api.openai.com/v1
+    models:
+      - gpt-5-mini
+
+tts: {}
+asr: {}
+pdf: {}
+image: {}
+video: {}
+web-search: {}

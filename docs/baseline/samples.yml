@@ -1,0 +1,116 @@
+version: 1
+
+baseline_target:
+  local_commit: d69fac4
+  upstream_commit: fc8b737cbbb42623bda0324d32a667103570e85a
+  generated_on: 2026-03-19
+
+defaults:
+  generation_mode: lesson
+  budget_level: low
+  web_search: false
+  pdf_provider: unpdf
+  required_exports:
+    - pptx
+    - resource-pack
+
+samples:
+  - id: topic-01
+    track: difficult-topic
+    title: TODO
+    input_ref: TODO
+    entry_path: topic
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Fill with a difficult course concept such as virtual memory or TCP congestion control.
+
+  - id: topic-02
+    track: difficult-topic
+    title: TODO
+    input_ref: TODO
+    entry_path: topic
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Fill with a second difficult course concept.
+
+  - id: topic-03
+    track: difficult-topic
+    title: TODO
+    input_ref: TODO
+    entry_path: topic
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Fill with a third difficult course concept.
+
+  - id: topic-04
+    track: difficult-topic
+    title: TODO
+    input_ref: TODO
+    entry_path: topic
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Fill with a fourth difficult course concept.
+
+  - id: topic-05
+    track: difficult-topic
+    title: TODO
+    input_ref: TODO
+    entry_path: topic
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Fill with a fifth difficult course concept.
+
+  - id: paper-01
+    track: paper-reading
+    title: TODO
+    input_ref: TODO
+    entry_path: paper
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Use the in-app paper-reading path with a classic paper topic or citation entry.
+
+  - id: paper-02
+    track: paper-reading
+    title: TODO
+    input_ref: TODO
+    entry_path: paper
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Use the in-app paper-reading path with a second classic paper.
+
+  - id: paper-03
+    track: paper-reading
+    title: TODO
+    input_ref: TODO
+    entry_path: paper
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Use the in-app paper-reading path with a third classic paper.
+
+  - id: paper-04
+    track: paper-reading
+    title: TODO
+    input_ref: relative/path/to/source-paper-04.pdf
+    entry_path: pdf
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Use the PDF upload flow with a locally available paper PDF.
+
+  - id: paper-05
+    track: paper-reading
+    title: TODO
+    input_ref: relative/path/to/source-paper-05.pdf
+    entry_path: pdf
+    required_exports:
+      - pptx
+      - resource-pack
+    notes: Use the PDF upload flow with a second locally available paper PDF.

@@ -28,6 +28,13 @@ import { AgentRevealModal } from '@/components/agent/agent-reveal-modal';
 import { createLogger } from '@/lib/logger';
 import { type GenerationSessionState, ALL_STEPS, getActiveSteps } from './types';
 import { StepVisualizer } from './components/visualizers';
+import {
+  isWebSearchEnabled,
+  normalizeToolPolicy,
+  resolveToolPolicy,
+} from '@/lib/generation/tool-policy';
+import type { GenerationResumeParams } from '@/lib/generation/session-resume';
+import type { ToolPolicy } from '@/lib/types/generation';
 
 const log = createLogger('GenerationPreview');
 
@@ -89,11 +96,12 @@ function GenerationPreviewContent() {
   }, []);
 
   // Get API credentials from localStorage
-  const getApiHeaders = () => {
+  const getApiHeaders = (toolPolicy?: Partial<ToolPolicy>) => {
     const modelConfig = getCurrentModelConfig();
     const settings = useSettingsStore.getState();
     const imageProviderConfig = settings.imageProvidersConfig?.[settings.imageProviderId];
     const videoProviderConfig = settings.videoProvidersConfig?.[settings.videoProviderId];
+    const resolvedToolPolicy = normalizeToolPolicy(toolPolicy);
     return {
       'Content-Type': 'application/json',
       'x-model': modelConfig.modelString,
@@ -112,8 +120,8 @@ function GenerationPreviewContent() {
       'x-video-api-key': videoProviderConfig?.apiKey || '',
       'x-video-base-url': videoProviderConfig?.baseUrl || '',
       // Media generation toggles
-      'x-image-generation-enabled': String(settings.imageGenerationEnabled ?? false),
-      'x-video-generation-enabled': String(settings.videoGenerationEnabled ?? false),
+      'x-image-generation-enabled': String(resolvedToolPolicy.allowImageGeneration),
+      'x-video-generation-enabled': String(resolvedToolPolicy.allowVideoGeneration),
     };
   };
 
@@ -138,6 +146,10 @@ function GenerationPreviewContent() {
 
     // Use a local mutable copy so we can update it after PDF parsing
     let currentSession = session;
+    const resolvedToolPolicy = resolveToolPolicy(
+      currentSession.requirements.mode,
+      currentSession.requirements.toolPolicy,
+    );
 
     setError(null);
     setCurrentStepIndex(0);
@@ -299,7 +311,7 @@ function GenerationPreviewContent() {
 
       // Step: Web Search (if enabled)
       const webSearchStepIdx = activeSteps.findIndex((s) => s.id === 'web-search');
-      if (currentSession.requirements.webSearch && webSearchStepIdx >= 0) {
+      if (isWebSearchEnabled(currentSession.requirements) && webSearchStepIdx >= 0) {
         setCurrentStepIndex(webSearchStepIdx);
         setWebSearchSources([]);
 
@@ -396,7 +408,7 @@ function GenerationPreviewContent() {
           // No outlines yet — agent generation uses only stage name + description
           const agentResp = await fetch('/api/generate/agent-profiles', {
             method: 'POST',
-            headers: getApiHeaders(),
+            headers: getApiHeaders(resolvedToolPolicy),
             body: JSON.stringify({
               stageInfo: { name: stage.name, description: stage.description },
               language: currentSession.requirements.language || 'zh-CN',
@@ -471,7 +483,7 @@ function GenerationPreviewContent() {
 
           fetch('/api/generate/scene-outlines-stream', {
             method: 'POST',
-            headers: getApiHeaders(),
+            headers: getApiHeaders(resolvedToolPolicy),
             body: JSON.stringify({
               requirements: currentSession.requirements,
               pdfText: currentSession.pdfText,
@@ -595,7 +607,7 @@ function GenerationPreviewContent() {
       // Step 2: Generate content (currentStepIndex is already 2)
       const contentResp = await fetch('/api/generate/scene-content', {
         method: 'POST',
-        headers: getApiHeaders(),
+        headers: getApiHeaders(resolvedToolPolicy),
         body: JSON.stringify({
           outline: firstOutline,
           allOutlines: outlines,
@@ -624,7 +636,7 @@ function GenerationPreviewContent() {
 
       const actionsResp = await fetch('/api/generate/scene-actions', {
         method: 'POST',
-        headers: getApiHeaders(),
+        headers: getApiHeaders(resolvedToolPolicy),
         body: JSON.stringify({
           outline: contentData.effectiveOutline || firstOutline,
           allOutlines: outlines,
@@ -648,7 +660,7 @@ function GenerationPreviewContent() {
       }
 
       // Generate TTS for first scene (part of actions step — blocking)
-      if (settings.ttsEnabled && settings.ttsProviderId !== 'browser-native-tts') {
+      if (resolvedToolPolicy.allowTTS && settings.ttsProviderId !== 'browser-native-tts') {
         const ttsProviderConfig = settings.ttsProvidersConfig?.[settings.ttsProviderId];
         const speechActions = (data.scene.actions || []).filter(
           (a: { type: string; text?: string }) => a.type === 'speech' && a.text,
@@ -718,7 +730,9 @@ function GenerationPreviewContent() {
           pdfImages: currentSession.pdfImages,
           agents,
           userProfile,
-        }),
+          mode: currentSession.requirements.mode,
+          toolPolicy: resolvedToolPolicy,
+        } satisfies GenerationResumeParams),
       );
 
       sessionStorage.removeItem('generationSession');

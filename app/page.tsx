@@ -46,10 +46,11 @@ import { toast } from 'sonner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useDraftCache } from '@/lib/hooks/use-draft-cache';
 import { SpeechButton } from '@/components/audio/speech-button';
+import { resolveToolPolicy } from '@/lib/generation/tool-policy';
+import { WEB_SEARCH_PROVIDERS } from '@/lib/web-search/constants';
 
 const log = createLogger('Home');
 
-const WEB_SEARCH_STORAGE_KEY = 'webSearchEnabled';
 const LANGUAGE_STORAGE_KEY = 'generationLanguage';
 const RECENT_OPEN_STORAGE_KEY = 'recentClassroomsOpen';
 
@@ -57,14 +58,12 @@ interface FormState {
   pdfFile: File | null;
   requirement: string;
   language: 'zh-CN' | 'en-US';
-  webSearch: boolean;
 }
 
 const initialFormState: FormState = {
   pdfFile: null,
   requirement: '',
   language: 'zh-CN',
-  webSearch: false,
 };
 
 function HomePage() {
@@ -97,10 +96,8 @@ function HomePage() {
       /* localStorage unavailable */
     }
     try {
-      const savedWebSearch = localStorage.getItem(WEB_SEARCH_STORAGE_KEY);
       const savedLanguage = localStorage.getItem(LANGUAGE_STORAGE_KEY);
       const updates: Partial<FormState> = {};
-      if (savedWebSearch === 'true') updates.webSearch = true;
       if (savedLanguage === 'zh-CN' || savedLanguage === 'en-US') {
         updates.language = savedLanguage;
       } else {
@@ -192,7 +189,6 @@ function HomePage() {
   const updateForm = <K extends keyof FormState>(field: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [field]: value }));
     try {
-      if (field === 'webSearch') localStorage.setItem(WEB_SEARCH_STORAGE_KEY, String(value));
       if (field === 'language') localStorage.setItem(LANGUAGE_STORAGE_KEY, String(value));
       if (field === 'requirement') updateRequirementCache(value as string);
     } catch {
@@ -250,13 +246,30 @@ function HomePage() {
     setError(null);
 
     try {
+      const settings = useSettingsStore.getState();
       const userProfile = useUserProfileStore.getState();
+      const webSearchProvider = WEB_SEARCH_PROVIDERS[settings.webSearchProviderId];
+      const webSearchConfig = settings.webSearchProvidersConfig?.[settings.webSearchProviderId];
+      const webSearchAvailable = webSearchProvider
+        ? !webSearchProvider.requiresApiKey ||
+          !!webSearchConfig?.apiKey ||
+          !!webSearchConfig?.isServerConfigured
+        : false;
+      const toolPolicy = resolveToolPolicy(settings.generationMode, {
+        allowWebSearch: settings.generationWebSearchEnabled && webSearchAvailable,
+        allowImageGeneration: settings.imageGenerationEnabled,
+        allowVideoGeneration: settings.videoGenerationEnabled,
+        allowTTS: settings.ttsEnabled,
+        budgetLevel: settings.generationBudgetLevel,
+      });
       const requirements: UserRequirements = {
         requirement: form.requirement,
         language: form.language,
         userNickname: userProfile.nickname || undefined,
         userBio: userProfile.bio || undefined,
-        webSearch: form.webSearch || undefined,
+        mode: settings.generationMode,
+        toolPolicy,
+        webSearch: toolPolicy.allowWebSearch,
       };
 
       let pdfStorageKey: string | undefined;
@@ -268,7 +281,6 @@ function HomePage() {
         pdfStorageKey = await storePdfBlob(form.pdfFile);
         pdfFileName = form.pdfFile.name;
 
-        const settings = useSettingsStore.getState();
         pdfProviderId = settings.pdfProviderId;
         const providerCfg = settings.pdfProvidersConfig?.[settings.pdfProviderId];
         if (providerCfg) {
@@ -550,8 +562,6 @@ function HomePage() {
                 <GenerationToolbar
                   language={form.language}
                   onLanguageChange={(lang) => updateForm('language', lang)}
-                  webSearch={form.webSearch}
-                  onWebSearchChange={(v) => updateForm('webSearch', v)}
                   onSettingsOpen={(section) => {
                     setSettingsSection(section);
                     setSettingsOpen(true);

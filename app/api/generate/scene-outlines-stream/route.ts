@@ -33,6 +33,7 @@ import type {
 import { apiError } from '@/lib/server/api-response';
 import { createLogger } from '@/lib/logger';
 import { resolveModelFromHeaders } from '@/lib/server/resolve-model';
+import { buildTeacherControlPrompt, resolveToolPolicy } from '@/lib/generation/tool-policy';
 const log = createLogger('Outlines Stream');
 
 export const maxDuration = 300;
@@ -155,8 +156,15 @@ export async function POST(req: NextRequest) {
     }
 
     // Build media generation policy based on enabled flags
-    const imageGenerationEnabled = req.headers.get('x-image-generation-enabled') === 'true';
-    const videoGenerationEnabled = req.headers.get('x-video-generation-enabled') === 'true';
+    const resolvedToolPolicy = resolveToolPolicy(requirements.mode, requirements.toolPolicy);
+    const imageGenerationEnabled =
+      requirements.toolPolicy != null
+        ? resolvedToolPolicy.allowImageGeneration
+        : req.headers.get('x-image-generation-enabled') === 'true';
+    const videoGenerationEnabled =
+      requirements.toolPolicy != null
+        ? resolvedToolPolicy.allowVideoGeneration
+        : req.headers.get('x-video-generation-enabled') === 'true';
     let mediaGenerationPolicy = '';
     if (!imageGenerationEnabled && !videoGenerationEnabled) {
       mediaGenerationPolicy =
@@ -184,6 +192,7 @@ export async function POST(req: NextRequest) {
       researchContext: researchContext || (requirements.language === 'zh-CN' ? '无' : 'None'),
       mediaGenerationPolicy,
       teacherContext,
+      controlContext: buildTeacherControlPrompt(requirements),
     });
 
     if (!prompts) {

@@ -17,6 +17,7 @@ import { parseJsonResponse } from './json-repair';
 import { uniquifyMediaElementIds } from './scene-builder';
 import type { AICallFn, GenerationResult, GenerationCallbacks } from './pipeline-types';
 import { createLogger } from '@/lib/logger';
+import { buildTeacherControlPrompt, resolveToolPolicy } from './tool-policy';
 const log = createLogger('Generation');
 
 /**
@@ -80,8 +81,15 @@ export async function generateSceneOutlinesFromRequirements(
       : '';
 
   // Build media generation policy based on enabled flags
-  const imageEnabled = options?.imageGenerationEnabled ?? false;
-  const videoEnabled = options?.videoGenerationEnabled ?? false;
+  const resolvedToolPolicy = resolveToolPolicy(requirements.mode, requirements.toolPolicy);
+  const imageEnabled =
+    requirements.toolPolicy != null
+      ? resolvedToolPolicy.allowImageGeneration
+      : (options?.imageGenerationEnabled ?? false);
+  const videoEnabled =
+    requirements.toolPolicy != null
+      ? resolvedToolPolicy.allowVideoGeneration
+      : (options?.videoGenerationEnabled ?? false);
   let mediaGenerationPolicy = '';
   if (!imageEnabled && !videoEnabled) {
     mediaGenerationPolicy =
@@ -111,6 +119,7 @@ export async function generateSceneOutlinesFromRequirements(
       options?.researchContext || (requirements.language === 'zh-CN' ? '无' : 'None'),
     // Server-side generation populates this via options; client-side populates via formatTeacherPersonaForPrompt
     teacherContext: options?.teacherContext || '',
+    controlContext: buildTeacherControlPrompt(requirements),
   });
 
   if (!prompts) {

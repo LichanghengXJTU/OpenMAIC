@@ -5,14 +5,14 @@ import { useStageStore } from '@/lib/store/stage';
 import { getCurrentModelConfig } from '@/lib/utils/model-config';
 import { useSettingsStore } from '@/lib/store/settings';
 import { db } from '@/lib/utils/database';
-import type { SceneOutline, PdfImage, ImageMapping } from '@/lib/types/generation';
+import type { SceneOutline, PdfImage, ImageMapping, ToolPolicy } from '@/lib/types/generation';
 import type { AgentInfo } from '@/lib/generation/generation-pipeline';
 import type { Scene } from '@/lib/types/stage';
-import type { Action, SpeechAction } from '@/lib/types/action';
-import type { TTSProviderId } from '@/lib/audio/types';
+import type { SpeechAction } from '@/lib/types/action';
 import { splitLongSpeechActions } from '@/lib/audio/tts-utils';
 import { generateMediaForOutlines } from '@/lib/media/media-orchestrator';
 import { createLogger } from '@/lib/logger';
+import { normalizeToolPolicy } from '@/lib/generation/tool-policy';
 
 const log = createLogger('SceneGenerator');
 
@@ -30,11 +30,12 @@ interface SceneActionsResult {
   error?: string;
 }
 
-function getApiHeaders(): HeadersInit {
+function getApiHeaders(toolPolicy?: Partial<ToolPolicy>): HeadersInit {
   const config = getCurrentModelConfig();
   const settings = useSettingsStore.getState();
   const imageProviderConfig = settings.imageProvidersConfig?.[settings.imageProviderId];
   const videoProviderConfig = settings.videoProvidersConfig?.[settings.videoProviderId];
+  const resolvedToolPolicy = normalizeToolPolicy(toolPolicy);
 
   return {
     'Content-Type': 'application/json',
@@ -54,8 +55,8 @@ function getApiHeaders(): HeadersInit {
     'x-video-api-key': videoProviderConfig?.apiKey || '',
     'x-video-base-url': videoProviderConfig?.baseUrl || '',
     // Media generation toggles
-    'x-image-generation-enabled': String(settings.imageGenerationEnabled ?? false),
-    'x-video-generation-enabled': String(settings.videoGenerationEnabled ?? false),
+    'x-image-generation-enabled': String(resolvedToolPolicy.allowImageGeneration),
+    'x-video-generation-enabled': String(resolvedToolPolicy.allowVideoGeneration),
   };
 }
 
@@ -74,12 +75,13 @@ async function fetchSceneContent(
       style?: string;
     };
     agents?: AgentInfo[];
+    toolPolicy?: ToolPolicy;
   },
   signal?: AbortSignal,
 ): Promise<SceneContentResult> {
   const response = await fetch('/api/generate/scene-content', {
     method: 'POST',
-    headers: getApiHeaders(),
+    headers: getApiHeaders(params.toolPolicy),
     body: JSON.stringify(params),
     signal,
   });
@@ -102,12 +104,13 @@ async function fetchSceneActions(
     agents?: AgentInfo[];
     previousSpeeches?: string[];
     userProfile?: string;
+    toolPolicy?: ToolPolicy;
   },
   signal?: AbortSignal,
 ): Promise<SceneActionsResult> {
   const response = await fetch('/api/generate/scene-actions', {
     method: 'POST',
-    headers: getApiHeaders(),
+    headers: getApiHeaders(params.toolPolicy),
     body: JSON.stringify(params),
     signal,
   });
@@ -125,9 +128,11 @@ export async function generateAndStoreTTS(
   audioId: string,
   text: string,
   signal?: AbortSignal,
+  toolPolicy?: Partial<ToolPolicy>,
 ): Promise<void> {
   const settings = useSettingsStore.getState();
-  if (settings.ttsProviderId === 'browser-native-tts') return;
+  const resolvedToolPolicy = normalizeToolPolicy(toolPolicy);
+  if (!resolvedToolPolicy.allowTTS || settings.ttsProviderId === 'browser-native-tts') return;
 
   const ttsProviderConfig = settings.ttsProvidersConfig?.[settings.ttsProviderId];
   const response = await fetch('/api/generate/tts', {
@@ -174,8 +179,13 @@ export async function generateAndStoreTTS(
 async function generateTTSForScene(
   scene: Scene,
   signal?: AbortSignal,
+  toolPolicy?: Partial<ToolPolicy>,
 ): Promise<{ success: boolean; failedCount: number; error?: string }> {
   const providerId = useSettingsStore.getState().ttsProviderId;
+  const resolvedToolPolicy = normalizeToolPolicy(toolPolicy);
+  if (!resolvedToolPolicy.allowTTS || providerId === 'browser-native-tts') {
+    return { success: true, failedCount: 0 };
+  }
   scene.actions = splitLongSpeechActions(scene.actions || [], providerId);
   const speechActions = scene.actions.filter(
     (a): a is SpeechAction => a.type === 'speech' && !!a.text,
@@ -189,7 +199,7 @@ async function generateTTSForScene(
     const audioId = `tts_${action.id}`;
     action.audioId = audioId;
     try {
-      await generateAndStoreTTS(audioId, action.text, signal);
+      await generateAndStoreTTS(audioId, action.text, signal, toolPolicy);
     } catch (error) {
       failedCount++;
       lastError = error instanceof Error ? error.message : `TTS failed for action ${action.id}`;
@@ -227,6 +237,7 @@ export interface GenerationParams {
   };
   agents?: AgentInfo[];
   userProfile?: string;
+  toolPolicy?: ToolPolicy;
 }
 
 export function useSceneGenerator(options: UseSceneGeneratorOptions = {}) {
@@ -283,7 +294,12 @@ export function useSceneGenerator(options: UseSceneGeneratorOptions = {}) {
 
       // Launch media generation in parallel — does not block content/action generation
       mediaAbortRef.current = new AbortController();
-      generateMediaForOutlines(outlines, stage.id, mediaAbortRef.current.signal).catch((err) => {
+      generateMediaForOutlines(
+        outlines,
+        stage.id,
+        mediaAbortRef.current.signal,
+        params.toolPolicy,
+      ).catch((err) => {
         log.warn('Media generation error:', err);
       });
 
@@ -320,6 +336,7 @@ export function useSceneGenerator(options: UseSceneGeneratorOptions = {}) {
               imageMapping: params.imageMapping,
               stageInfo: params.stageInfo,
               agents: params.agents,
+              toolPolicy: params.toolPolicy,
             },
             signal,
           );
@@ -353,6 +370,7 @@ export function useSceneGenerator(options: UseSceneGeneratorOptions = {}) {
               agents: params.agents,
               previousSpeeches,
               userProfile: params.userProfile,
+              toolPolicy: params.toolPolicy,
             },
             signal,
           );
@@ -362,8 +380,8 @@ export function useSceneGenerator(options: UseSceneGeneratorOptions = {}) {
             const settings = useSettingsStore.getState();
 
             // TTS generation — failure means the whole scene fails
-            if (settings.ttsEnabled && settings.ttsProviderId !== 'browser-native-tts') {
-              const ttsResult = await generateTTSForScene(scene, signal);
+            if (settings.ttsProviderId !== 'browser-native-tts') {
+              const ttsResult = await generateTTSForScene(scene, signal, params.toolPolicy);
               if (!ttsResult.success) {
                 if (abortRef.current || store.getState().generationEpoch !== startEpoch) {
                   pausedByFailureOrAbort = true;
@@ -469,6 +487,7 @@ export function useSceneGenerator(options: UseSceneGeneratorOptions = {}) {
             imageMapping: params.imageMapping,
             stageInfo: params.stageInfo,
             agents: params.agents,
+            toolPolicy: params.toolPolicy,
           },
           signal,
         );
@@ -496,6 +515,7 @@ export function useSceneGenerator(options: UseSceneGeneratorOptions = {}) {
             agents: params.agents,
             previousSpeeches,
             userProfile: params.userProfile,
+            toolPolicy: params.toolPolicy,
           },
           signal,
         );
@@ -507,8 +527,12 @@ export function useSceneGenerator(options: UseSceneGeneratorOptions = {}) {
 
         // Step 3: TTS
         const settings = useSettingsStore.getState();
-        if (settings.ttsEnabled && settings.ttsProviderId !== 'browser-native-tts') {
-          const ttsResult = await generateTTSForScene(actionsResult.scene, signal);
+        if (settings.ttsProviderId !== 'browser-native-tts') {
+          const ttsResult = await generateTTSForScene(
+            actionsResult.scene,
+            signal,
+            params.toolPolicy,
+          );
           if (!ttsResult.success) {
             store.getState().addFailedOutline(outline);
             return;

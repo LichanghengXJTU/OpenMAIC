@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     'out/**',
     'build/**',
     'next-env.d.ts',
+    // Local detached baseline worktrees should not be linted as source files.
+    '.worktrees/**',
     // Vendored/generated code:
     'packages/**',
   ]),

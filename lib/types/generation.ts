@@ -28,6 +28,22 @@ export interface PdfImage {
  */
 export type ImageMapping = Record<string, string>;
 
+export type GenerationMode = 'lesson' | 'paper' | 'explore';
+
+export type ToolPolicyBudgetLevel = 'low' | 'medium' | 'high';
+
+export interface ToolPolicy {
+  allowWebSearch: boolean;
+  allowImageGeneration: boolean;
+  allowVideoGeneration: boolean;
+  allowTTS: boolean;
+  budgetLevel: ToolPolicyBudgetLevel;
+  allowAcademicSearch: boolean;
+  allowRepoRead: boolean;
+  allowDerivationCheck: boolean;
+  allowSandbox: boolean;
+}
+
 // ==================== Stage 1 Input ====================
 
 export interface AudienceProfile {
@@ -67,6 +83,8 @@ export interface UserRequirements {
   language: 'zh-CN' | 'en-US'; // Course language - critical for generation
   userNickname?: string; // Student nickname for personalization
   userBio?: string; // Student background for personalization
+  mode?: GenerationMode;
+  toolPolicy?: ToolPolicy;
   webSearch?: boolean; // Enable web search for richer context
 }
 

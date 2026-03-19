@@ -14,6 +14,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { useSettingsStore } from '@/lib/store/settings';
+import { TeacherControlPopover } from '@/components/generation/teacher-control-popover';
 import { PDF_PROVIDERS } from '@/lib/pdf/constants';
 import type { PDFProviderId } from '@/lib/pdf/types';
 import { WEB_SEARCH_PROVIDERS } from '@/lib/web-search/constants';
@@ -30,8 +31,6 @@ const MAX_PDF_SIZE_BYTES = MAX_PDF_SIZE_MB * 1024 * 1024;
 export interface GenerationToolbarProps {
   language: 'zh-CN' | 'en-US';
   onLanguageChange: (lang: 'zh-CN' | 'en-US') => void;
-  webSearch: boolean;
-  onWebSearchChange: (v: boolean) => void;
   onSettingsOpen: (section?: SettingsSection) => void;
   // PDF
   pdfFile: File | null;
@@ -43,8 +42,6 @@ export interface GenerationToolbarProps {
 export function GenerationToolbar({
   language,
   onLanguageChange,
-  webSearch,
-  onWebSearchChange,
   onSettingsOpen,
   pdfFile,
   onPdfFileChange,
@@ -61,6 +58,8 @@ export function GenerationToolbar({
   const webSearchProviderId = useSettingsStore((s) => s.webSearchProviderId);
   const webSearchProvidersConfig = useSettingsStore((s) => s.webSearchProvidersConfig);
   const setWebSearchProvider = useSettingsStore((s) => s.setWebSearchProvider);
+  const generationWebSearchEnabled = useSettingsStore((s) => s.generationWebSearchEnabled);
+  const setGenerationWebSearchEnabled = useSettingsStore((s) => s.setGenerationWebSearchEnabled);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -271,13 +270,18 @@ export function GenerationToolbar({
         </PopoverContent>
       </Popover>
 
+      <TeacherControlPopover webSearchAvailable={webSearchAvailable} />
+
+      {/* ── Separator ── */}
+      <div className="w-px h-4 bg-border/60 mx-1" />
+
       {/* ── Web Search ── */}
       {webSearchAvailable ? (
         <Popover>
           <PopoverTrigger asChild>
-            <button className={webSearch ? pillActive : pillMuted}>
-              <Globe2 className={cn('size-3.5', webSearch && 'animate-pulse')} />
-              {webSearch && (
+            <button className={generationWebSearchEnabled ? pillActive : pillMuted}>
+              <Globe2 className={cn('size-3.5', generationWebSearchEnabled && 'animate-pulse')} />
+              {generationWebSearchEnabled && (
                 <span>{WEB_SEARCH_PROVIDERS[webSearchProviderId]?.name || 'Search'}</span>
               )}
             </button>
@@ -285,10 +289,10 @@ export function GenerationToolbar({
           <PopoverContent align="start" className="w-64 p-3 space-y-3">
             {/* Toggle */}
             <button
-              onClick={() => onWebSearchChange(!webSearch)}
+              onClick={() => setGenerationWebSearchEnabled(!generationWebSearchEnabled)}
               className={cn(
                 'w-full flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-all',
-                webSearch
+                generationWebSearchEnabled
                   ? 'bg-violet-50 dark:bg-violet-950/20 border-violet-200 dark:border-violet-800'
                   : 'border-border hover:bg-muted/50',
               )}
@@ -296,12 +300,16 @@ export function GenerationToolbar({
               <Globe2
                 className={cn(
                   'size-4 shrink-0',
-                  webSearch ? 'text-violet-600 dark:text-violet-400' : 'text-muted-foreground',
+                  generationWebSearchEnabled
+                    ? 'text-violet-600 dark:text-violet-400'
+                    : 'text-muted-foreground',
                 )}
               />
               <div className="flex-1 min-w-0">
                 <p className="text-xs font-medium">
-                  {webSearch ? t('toolbar.webSearchOn') : t('toolbar.webSearchOff')}
+                  {generationWebSearchEnabled
+                    ? t('toolbar.webSearchOn')
+                    : t('toolbar.webSearchOff')}
                 </p>
                 <p className="text-[10px] text-muted-foreground/70 mt-0.5">
                   {t('toolbar.webSearchDesc')}

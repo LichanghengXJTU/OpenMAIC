@@ -6,6 +6,7 @@ import type {
   PdfImage,
   ImageMapping,
 } from '@/lib/types/generation';
+import { isWebSearchEnabled } from '@/lib/generation/tool-policy';
 
 // Session state stored in sessionStorage
 export interface GenerationSessionState {
@@ -83,7 +84,7 @@ export const ALL_STEPS: GenerationStep[] = [
 export const getActiveSteps = (session: GenerationSessionState | null) => {
   return ALL_STEPS.filter((step) => {
     if (step.id === 'pdf-analysis') return !!session?.pdfStorageKey;
-    if (step.id === 'web-search') return !!session?.requirements?.webSearch;
+    if (step.id === 'web-search') return isWebSearchEnabled(session?.requirements);
     if (step.id === 'agent-generation') return useSettingsStore.getState().agentMode === 'auto';
     return true;
   });

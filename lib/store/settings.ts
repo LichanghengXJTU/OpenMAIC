@@ -16,6 +16,8 @@ import { IMAGE_PROVIDERS } from '@/lib/media/image-providers';
 import { VIDEO_PROVIDERS } from '@/lib/media/video-providers';
 import type { WebSearchProviderId } from '@/lib/web-search/types';
 import { createLogger } from '@/lib/logger';
+import type { GenerationMode, ToolPolicyBudgetLevel } from '@/lib/types/generation';
+import { createToolPolicyPreset, normalizeGenerationMode } from '@/lib/generation/tool-policy';
 
 const log = createLogger('Settings');
 
@@ -124,6 +126,11 @@ export interface SettingsState {
     }
   >;
 
+  // Teacher control settings
+  generationMode: GenerationMode;
+  generationWebSearchEnabled: boolean;
+  generationBudgetLevel: ToolPolicyBudgetLevel;
+
   // Global TTS/ASR toggles
   ttsEnabled: boolean;
   asrEnabled: boolean;
@@ -227,6 +234,9 @@ export interface SettingsState {
     providerId: WebSearchProviderId,
     config: Partial<{ apiKey: string; baseUrl: string; enabled: boolean }>,
   ) => void;
+  setGenerationMode: (mode: GenerationMode) => void;
+  setGenerationWebSearchEnabled: (enabled: boolean) => void;
+  setGenerationBudgetLevel: (budgetLevel: ToolPolicyBudgetLevel) => void;
 
   // Server provider actions
   fetchServerProviders: () => Promise<void>;
@@ -475,6 +485,9 @@ export const useSettingsStore = create<SettingsState>()(
 
         // Web Search settings (use defaults)
         ...defaultWebSearchConfig,
+        generationMode: 'lesson' as const,
+        generationWebSearchEnabled: false,
+        generationBudgetLevel: 'low' as const,
 
         // Actions
         setModel: (providerId, modelId) => set({ providerId, modelId }),
@@ -626,6 +639,28 @@ export const useSettingsStore = create<SettingsState>()(
               },
             },
           })),
+
+        setGenerationMode: (mode) =>
+          set((state) => {
+            const preset = createToolPolicyPreset(mode, {
+              allowWebSearch: state.generationWebSearchEnabled,
+              allowImageGeneration: state.imageGenerationEnabled,
+              allowVideoGeneration: state.videoGenerationEnabled,
+              allowTTS: state.ttsEnabled,
+              budgetLevel: state.generationBudgetLevel,
+            });
+
+            return {
+              generationMode: mode,
+              generationWebSearchEnabled: preset.allowWebSearch,
+              generationBudgetLevel: preset.budgetLevel,
+              imageGenerationEnabled: preset.allowImageGeneration,
+              videoGenerationEnabled: preset.allowVideoGeneration,
+              ttsEnabled: preset.allowTTS,
+            };
+          }),
+        setGenerationWebSearchEnabled: (enabled) => set({ generationWebSearchEnabled: enabled }),
+        setGenerationBudgetLevel: (generationBudgetLevel) => set({ generationBudgetLevel }),
 
         // Fetch server-configured providers and merge into local state
         fetchServerProviders: async () => {
@@ -862,7 +897,11 @@ export const useSettingsStore = create<SettingsState>()(
                   const models = IMAGE_PROVIDERS[autoImageProvider]?.models;
                   if (models?.length) autoImageModel = models[0].id;
                 }
-                if (serverImageIds.length > 0 && !state.imageGenerationEnabled) {
+                if (
+                  serverImageIds.length > 0 &&
+                  !state.imageGenerationEnabled &&
+                  normalizeGenerationMode(state.generationMode) === 'explore'
+                ) {
                   autoImageEnabled = true;
                 }
 
@@ -876,7 +915,11 @@ export const useSettingsStore = create<SettingsState>()(
                   const models = VIDEO_PROVIDERS[autoVideoProvider]?.models;
                   if (models?.length) autoVideoModel = models[0].id;
                 }
-                if (serverVideoIds.length > 0 && !state.videoGenerationEnabled) {
+                if (
+                  serverVideoIds.length > 0 &&
+                  !state.videoGenerationEnabled &&
+                  normalizeGenerationMode(state.generationMode) === 'explore'
+                ) {
                   autoVideoEnabled = true;
                 }
               }
@@ -943,7 +986,7 @@ export const useSettingsStore = create<SettingsState>()(
     },
     {
       name: 'settings-storage',
-      version: 2,
+      version: 3,
       // Migrate persisted state
       migrate: (persistedState: unknown, version: number) => {
         const state = persistedState as Partial<SettingsState>;
@@ -1001,6 +1044,20 @@ export const useSettingsStore = create<SettingsState>()(
           delete (state as Record<string, unknown>).deepResearchProvidersConfig;
         }
 
+        // v2 → v3: add teacher control state
+        if (version < 3) {
+          const stateRecord = state as Record<string, unknown>;
+          if (stateRecord.generationMode === undefined) {
+            stateRecord.generationMode = 'lesson';
+          }
+          if (stateRecord.generationWebSearchEnabled === undefined) {
+            stateRecord.generationWebSearchEnabled = false;
+          }
+          if (stateRecord.generationBudgetLevel === undefined) {
+            stateRecord.generationBudgetLevel = 'low';
+          }
+        }
+
         // Add default media generation toggles if missing
         if (state.imageGenerationEnabled === undefined) {
           state.imageGenerationEnabled = false;
@@ -1027,6 +1084,15 @@ export const useSettingsStore = create<SettingsState>()(
         }
         if ((state as Record<string, unknown>).autoAgentCount === undefined) {
           (state as Record<string, unknown>).autoAgentCount = 3;
+        }
+        if ((state as Record<string, unknown>).generationMode === undefined) {
+          (state as Record<string, unknown>).generationMode = 'lesson';
+        }
+        if ((state as Record<string, unknown>).generationWebSearchEnabled === undefined) {
+          (state as Record<string, unknown>).generationWebSearchEnabled = false;
+        }
+        if ((state as Record<string, unknown>).generationBudgetLevel === undefined) {
+          (state as Record<string, unknown>).generationBudgetLevel = 'low';
         }
 
         // Migrate Web Search: old flat fields → new provider-based config

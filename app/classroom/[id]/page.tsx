@@ -12,6 +12,7 @@ import { useWhiteboardHistoryStore } from '@/lib/store/whiteboard-history';
 import { createLogger } from '@/lib/logger';
 import { MediaStageProvider } from '@/lib/contexts/media-stage-context';
 import { generateMediaForOutlines } from '@/lib/media/media-orchestrator';
+import { parseGenerationResumeParams } from '@/lib/generation/session-resume';
 
 const log = createLogger('Classroom');
 
@@ -115,13 +116,12 @@ export default function ClassroomDetailPage() {
       generationStartedRef.current = true;
 
       // Load generation params from sessionStorage (stored by generation-preview before navigating)
-      const genParamsStr = sessionStorage.getItem('generationParams');
-      const params = genParamsStr ? JSON.parse(genParamsStr) : {};
+      const params = parseGenerationResumeParams(sessionStorage.getItem('generationParams'));
 
       // Reconstruct imageMapping from IndexedDB using pdfImages storageIds
-      const storageIds = (params.pdfImages || [])
-        .map((img: { storageId?: string }) => img.storageId)
-        .filter(Boolean);
+        const storageIds = (params.pdfImages || [])
+          .map((img: { storageId?: string }) => img.storageId)
+          .filter((storageId): storageId is string => Boolean(storageId));
 
       loadImageMapping(storageIds).then((imageMapping) => {
         generateRemaining({
@@ -135,6 +135,7 @@ export default function ClassroomDetailPage() {
           },
           agents: params.agents,
           userProfile: params.userProfile,
+          toolPolicy: params.toolPolicy,
         });
       });
     } else if (outlines.length > 0 && stage) {
@@ -142,7 +143,8 @@ export default function ClassroomDetailPage() {
       // Resume media generation for any tasks not yet in IndexedDB.
       // generateMediaForOutlines skips already-completed tasks automatically.
       generationStartedRef.current = true;
-      generateMediaForOutlines(outlines, stage.id).catch((err) => {
+      const params = parseGenerationResumeParams(sessionStorage.getItem('generationParams'));
+      generateMediaForOutlines(outlines, stage.id, undefined, params.toolPolicy).catch((err) => {
         log.warn('[Classroom] Media generation resume error:', err);
       });
     }

@@ -9,9 +9,10 @@
 import { useMediaGenerationStore } from '@/lib/store/media-generation';
 import { useSettingsStore } from '@/lib/store/settings';
 import { db, mediaFileKey } from '@/lib/utils/database';
-import type { SceneOutline } from '@/lib/types/generation';
+import type { SceneOutline, ToolPolicy } from '@/lib/types/generation';
 import type { MediaGenerationRequest } from '@/lib/media/types';
 import { createLogger } from '@/lib/logger';
+import { normalizeToolPolicy } from '@/lib/generation/tool-policy';
 
 const log = createLogger('MediaOrchestrator');
 
@@ -32,9 +33,15 @@ export async function generateMediaForOutlines(
   outlines: SceneOutline[],
   stageId: string,
   abortSignal?: AbortSignal,
+  toolPolicy?: Partial<ToolPolicy>,
 ): Promise<void> {
   const settings = useSettingsStore.getState();
   const store = useMediaGenerationStore.getState();
+  const resolvedToolPolicy = toolPolicy ? normalizeToolPolicy(toolPolicy) : null;
+  const imageGenerationEnabled =
+    resolvedToolPolicy?.allowImageGeneration ?? settings.imageGenerationEnabled;
+  const videoGenerationEnabled =
+    resolvedToolPolicy?.allowVideoGeneration ?? settings.videoGenerationEnabled;
 
   // Collect all media requests
   const allRequests: MediaGenerationRequest[] = [];
@@ -42,8 +49,8 @@ export async function generateMediaForOutlines(
     if (!outline.mediaGenerations) continue;
     for (const mg of outline.mediaGenerations) {
       // Filter by enabled flags
-      if (mg.type === 'image' && !settings.imageGenerationEnabled) continue;
-      if (mg.type === 'video' && !settings.videoGenerationEnabled) continue;
+      if (mg.type === 'image' && !imageGenerationEnabled) continue;
+      if (mg.type === 'video' && !videoGenerationEnabled) continue;
       // Skip already completed or permanently failed (restored from DB)
       const existing = store.getTask(mg.elementId);
       if (existing?.status === 'done' || existing?.status === 'failed') continue;
