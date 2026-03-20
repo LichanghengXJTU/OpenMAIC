@@ -4,6 +4,7 @@ import { createSelectors } from '@/lib/utils/create-selectors';
 import type { ChatSession } from '@/lib/types/chat';
 import type { SceneOutline } from '@/lib/types/generation';
 import { createLogger } from '@/lib/logger';
+import { normalizeStageResearchState } from '@/lib/research/workspace';
 
 const log = createLogger('StageStore');
 
@@ -67,6 +68,7 @@ interface StageState {
 
   // Actions
   setStage: (stage: Stage) => void;
+  updateStage: (updates: Partial<Stage>) => void;
   setScenes: (scenes: Scene[]) => void;
   addScene: (scene: Scene) => void;
   updateScene: (sceneId: string, updates: Partial<Scene>) => void;
@@ -112,13 +114,27 @@ const useStageStoreBase = create<StageState>()((set, get) => ({
 
   // Actions
   setStage: (stage) => {
+    const normalizedStage = normalizeStageResearchState(stage);
     set((s) => ({
-      stage,
+      stage: normalizedStage,
       scenes: [],
       currentSceneId: null,
       chats: [],
       generationEpoch: s.generationEpoch + 1,
     }));
+    debouncedSave();
+  },
+
+  updateStage: (updates) => {
+    const currentStage = get().stage;
+    if (!currentStage) return;
+    set({
+      stage: normalizeStageResearchState({
+        ...currentStage,
+        ...updates,
+        updatedAt: Date.now(),
+      }),
+    });
     debouncedSave();
   },
 
@@ -286,8 +302,9 @@ const useStageStoreBase = create<StageState>()((set, get) => ({
       const outlines = outlinesRecord?.outlines || [];
 
       if (data) {
+        const normalizedStage = normalizeStageResearchState(data.stage);
         set({
-          stage: data.stage,
+          stage: normalizedStage,
           scenes: data.scenes,
           currentSceneId: data.currentSceneId,
           chats: data.chats,

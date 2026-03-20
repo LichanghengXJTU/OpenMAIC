@@ -64,6 +64,9 @@ export function createSceneAPI(store: StageStore) {
           order,
           content,
           actions: params.actions,
+          paperSection: params.paperSection,
+          evidenceRefs: params.evidenceRefs,
+          evidenceSummary: params.evidenceSummary,
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };

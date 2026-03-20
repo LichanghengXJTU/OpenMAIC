@@ -16,7 +16,11 @@ import { IMAGE_PROVIDERS } from '@/lib/media/image-providers';
 import { VIDEO_PROVIDERS } from '@/lib/media/video-providers';
 import type { WebSearchProviderId } from '@/lib/web-search/types';
 import { createLogger } from '@/lib/logger';
-import type { GenerationMode, ToolPolicyBudgetLevel } from '@/lib/types/generation';
+import type {
+  EvidenceDiscipline,
+  GenerationMode,
+  ToolPolicyBudgetLevel,
+} from '@/lib/types/generation';
 import { createToolPolicyPreset, normalizeGenerationMode } from '@/lib/generation/tool-policy';
 
 const log = createLogger('Settings');
@@ -130,6 +134,10 @@ export interface SettingsState {
   generationMode: GenerationMode;
   generationWebSearchEnabled: boolean;
   generationBudgetLevel: ToolPolicyBudgetLevel;
+  generationAcademicSearchEnabled: boolean;
+  generationDerivationCheckEnabled: boolean;
+  generationRepoReadEnabled: boolean;
+  generationEvidenceDiscipline: EvidenceDiscipline;
 
   // Global TTS/ASR toggles
   ttsEnabled: boolean;
@@ -237,6 +245,10 @@ export interface SettingsState {
   setGenerationMode: (mode: GenerationMode) => void;
   setGenerationWebSearchEnabled: (enabled: boolean) => void;
   setGenerationBudgetLevel: (budgetLevel: ToolPolicyBudgetLevel) => void;
+  setGenerationAcademicSearchEnabled: (enabled: boolean) => void;
+  setGenerationDerivationCheckEnabled: (enabled: boolean) => void;
+  setGenerationRepoReadEnabled: (enabled: boolean) => void;
+  setGenerationEvidenceDiscipline: (discipline: EvidenceDiscipline) => void;
 
   // Server provider actions
   fetchServerProviders: () => Promise<void>;
@@ -488,6 +500,10 @@ export const useSettingsStore = create<SettingsState>()(
         generationMode: 'lesson' as const,
         generationWebSearchEnabled: false,
         generationBudgetLevel: 'low' as const,
+        generationAcademicSearchEnabled: false,
+        generationDerivationCheckEnabled: false,
+        generationRepoReadEnabled: false,
+        generationEvidenceDiscipline: 'display' as const,
 
         // Actions
         setModel: (providerId, modelId) => set({ providerId, modelId }),
@@ -648,12 +664,20 @@ export const useSettingsStore = create<SettingsState>()(
               allowVideoGeneration: state.videoGenerationEnabled,
               allowTTS: state.ttsEnabled,
               budgetLevel: state.generationBudgetLevel,
+              allowAcademicSearch: state.generationAcademicSearchEnabled,
+              allowRepoRead: state.generationRepoReadEnabled,
+              allowDerivationCheck: state.generationDerivationCheckEnabled,
+              evidenceDiscipline: state.generationEvidenceDiscipline,
             });
 
             return {
               generationMode: mode,
               generationWebSearchEnabled: preset.allowWebSearch,
               generationBudgetLevel: preset.budgetLevel,
+              generationAcademicSearchEnabled: preset.allowAcademicSearch,
+              generationDerivationCheckEnabled: preset.allowDerivationCheck,
+              generationRepoReadEnabled: preset.allowRepoRead,
+              generationEvidenceDiscipline: preset.evidenceDiscipline,
               imageGenerationEnabled: preset.allowImageGeneration,
               videoGenerationEnabled: preset.allowVideoGeneration,
               ttsEnabled: preset.allowTTS,
@@ -661,6 +685,13 @@ export const useSettingsStore = create<SettingsState>()(
           }),
         setGenerationWebSearchEnabled: (enabled) => set({ generationWebSearchEnabled: enabled }),
         setGenerationBudgetLevel: (generationBudgetLevel) => set({ generationBudgetLevel }),
+        setGenerationAcademicSearchEnabled: (enabled) =>
+          set({ generationAcademicSearchEnabled: enabled }),
+        setGenerationDerivationCheckEnabled: (enabled) =>
+          set({ generationDerivationCheckEnabled: enabled }),
+        setGenerationRepoReadEnabled: (enabled) => set({ generationRepoReadEnabled: enabled }),
+        setGenerationEvidenceDiscipline: (generationEvidenceDiscipline) =>
+          set({ generationEvidenceDiscipline }),
 
         // Fetch server-configured providers and merge into local state
         fetchServerProviders: async () => {
@@ -986,7 +1017,7 @@ export const useSettingsStore = create<SettingsState>()(
     },
     {
       name: 'settings-storage',
-      version: 3,
+      version: 5,
       // Migrate persisted state
       migrate: (persistedState: unknown, version: number) => {
         const state = persistedState as Partial<SettingsState>;
@@ -1058,6 +1089,29 @@ export const useSettingsStore = create<SettingsState>()(
           }
         }
 
+        // v3 → v4: add research capability toggles
+        if (version < 4) {
+          const stateRecord = state as Record<string, unknown>;
+          if (stateRecord.generationAcademicSearchEnabled === undefined) {
+            stateRecord.generationAcademicSearchEnabled = false;
+          }
+          if (stateRecord.generationDerivationCheckEnabled === undefined) {
+            stateRecord.generationDerivationCheckEnabled = false;
+          }
+          if (stateRecord.generationRepoReadEnabled === undefined) {
+            stateRecord.generationRepoReadEnabled = false;
+          }
+        }
+
+        // v4 → v5: add evidence discipline control
+        if (version < 5) {
+          const stateRecord = state as Record<string, unknown>;
+          if (stateRecord.generationEvidenceDiscipline === undefined) {
+            stateRecord.generationEvidenceDiscipline =
+              stateRecord.generationMode === 'paper' ? 'guard' : 'display';
+          }
+        }
+
         // Add default media generation toggles if missing
         if (state.imageGenerationEnabled === undefined) {
           state.imageGenerationEnabled = false;
@@ -1093,6 +1147,19 @@ export const useSettingsStore = create<SettingsState>()(
         }
         if ((state as Record<string, unknown>).generationBudgetLevel === undefined) {
           (state as Record<string, unknown>).generationBudgetLevel = 'low';
+        }
+        if ((state as Record<string, unknown>).generationAcademicSearchEnabled === undefined) {
+          (state as Record<string, unknown>).generationAcademicSearchEnabled = false;
+        }
+        if ((state as Record<string, unknown>).generationDerivationCheckEnabled === undefined) {
+          (state as Record<string, unknown>).generationDerivationCheckEnabled = false;
+        }
+        if ((state as Record<string, unknown>).generationRepoReadEnabled === undefined) {
+          (state as Record<string, unknown>).generationRepoReadEnabled = false;
+        }
+        if ((state as Record<string, unknown>).generationEvidenceDiscipline === undefined) {
+          (state as Record<string, unknown>).generationEvidenceDiscipline =
+            (state as Record<string, unknown>).generationMode === 'paper' ? 'guard' : 'display';
         }
 
         // Migrate Web Search: old flat fields → new provider-based config

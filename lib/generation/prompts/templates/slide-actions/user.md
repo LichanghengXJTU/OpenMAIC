@@ -2,6 +2,8 @@ Elements: {{elements}}
 Title: {{title}}
 Key Points: {{keyPoints}}
 Description: {{description}}
+Scene Context Brief: {{sceneContextBrief}}
+Evidence Summary: {{evidenceSummary}}
 {{courseContext}}
 {{agents}}
 {{userProfile}}

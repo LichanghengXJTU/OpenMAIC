@@ -37,6 +37,9 @@ Options:
   --budget <low|medium|high>
   --samples-file <path>
   --artifacts-dir <path>
+
+Environment:
+  BASE_URL                    Required later for baseline:preflight and run-samples.mjs
 `);
 }
 
@@ -191,6 +194,10 @@ async function main() {
   console.log(`Initialized baseline run at ${path.relative(ROOT_DIR, runDir)}`);
   console.log(`Samples: ${sampleIds.length}`);
   console.log(`Provider/model: ${provider} / ${model}`);
+  console.log('Next steps:');
+  console.log('  1. export BASE_URL=http://127.0.0.1:3000');
+  console.log('  2. RUN_DIR=<that path> pnpm baseline:preflight');
+  console.log('  3. RUN_DIR=<that path> node data/baseline/automation/run-samples.mjs');
 }
 
 main().catch((error) => {

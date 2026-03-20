@@ -3,7 +3,7 @@
  */
 
 import { jsonrepair } from 'jsonrepair';
-import { createLogger } from '@/lib/logger';
+import { createLogger } from '../logger.ts';
 const log = createLogger('Generation');
 
 export function parseJsonResponse<T>(response: string): T | null {

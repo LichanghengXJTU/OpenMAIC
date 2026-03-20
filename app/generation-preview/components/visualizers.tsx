@@ -6,6 +6,8 @@ import {
   ScanLine,
   Search,
   Globe,
+  ShieldCheck,
+  BadgeCheck,
   MousePointer2,
   BarChart3,
   Puzzle,
@@ -32,6 +34,8 @@ export function StepVisualizer({
       return <PdfScanVisualizer />;
     case 'web-search':
       return <WebSearchVisualizer sources={webSearchSources || []} />;
+    case 'research-bootstrap':
+      return <ResearchBootstrapVisualizer sources={webSearchSources || []} />;
     case 'outline':
       return <StreamingOutlineVisualizer outlines={outlines || []} />;
     case 'agent-generation':
@@ -43,6 +47,53 @@ export function StepVisualizer({
     default:
       return null;
   }
+}
+
+function ResearchBootstrapVisualizer({
+  sources,
+}: {
+  sources: Array<{ title: string; url: string }>;
+}) {
+  return (
+    <div className="size-44 relative flex items-center justify-center">
+      <motion.div
+        className="absolute inset-0 rounded-full bg-cyan-500/8 blur-3xl"
+        animate={{ opacity: [0.25, 0.45, 0.25], scale: [1, 1.08, 1] }}
+        transition={{ duration: 3, repeat: Infinity }}
+      />
+      <motion.div
+        className="absolute inset-7 rounded-3xl border border-cyan-200/40 bg-white/80 dark:border-cyan-800/40 dark:bg-slate-900/60"
+        animate={{ rotate: [-2, 2, -2] }}
+        transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
+      />
+      <div className="relative z-10 flex flex-col items-center gap-3">
+        <div className="flex items-center gap-3">
+          <motion.div
+            className="flex size-12 items-center justify-center rounded-2xl border border-teal-200/60 bg-teal-50 text-teal-600 shadow-sm dark:border-teal-800/60 dark:bg-teal-950/30 dark:text-teal-300"
+            animate={{ y: [0, -4, 0] }}
+            transition={{ duration: 1.8, repeat: Infinity }}
+          >
+            <Search className="size-5" />
+          </motion.div>
+          <motion.div
+            className="flex size-12 items-center justify-center rounded-2xl border border-cyan-200/60 bg-cyan-50 text-cyan-600 shadow-sm dark:border-cyan-800/60 dark:bg-cyan-950/30 dark:text-cyan-300"
+            animate={{ y: [0, 4, 0] }}
+            transition={{ duration: 1.8, repeat: Infinity }}
+          >
+            <BadgeCheck className="size-5" />
+          </motion.div>
+        </div>
+        <motion.div
+          className="inline-flex items-center gap-2 rounded-full border border-cyan-200/70 bg-cyan-50/80 px-3 py-1 text-[11px] font-semibold text-cyan-700 dark:border-cyan-800/60 dark:bg-cyan-950/30 dark:text-cyan-300"
+          animate={{ scale: [0.98, 1.02, 0.98] }}
+          transition={{ duration: 2, repeat: Infinity }}
+        >
+          <ShieldCheck className="size-3.5" />
+          {sources.length > 0 ? `${sources.length} sources` : 'claim verify'}
+        </motion.div>
+      </div>
+    </div>
+  );
 }
 
 // PDF: Document with scanning laser line

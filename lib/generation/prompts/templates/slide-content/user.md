@@ -6,6 +6,9 @@
 - **Description**: {{description}}
 - **Key Points**:
   {{keyPoints}}
+- **Scene Context Brief**: {{sceneContextBrief}}
+- **Evidence Summary**:
+  {{evidenceSummary}}
 
 {{teacherContext}}
 

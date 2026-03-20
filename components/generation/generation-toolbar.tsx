@@ -33,8 +33,8 @@ export interface GenerationToolbarProps {
   onLanguageChange: (lang: 'zh-CN' | 'en-US') => void;
   onSettingsOpen: (section?: SettingsSection) => void;
   // PDF
-  pdfFile: File | null;
-  onPdfFileChange: (file: File | null) => void;
+  pdfFiles: File[];
+  onPdfFilesChange: (files: File[]) => void;
   onPdfError: (error: string | null) => void;
 }
 
@@ -43,8 +43,8 @@ export function GenerationToolbar({
   language,
   onLanguageChange,
   onSettingsOpen,
-  pdfFile,
-  onPdfFileChange,
+  pdfFiles,
+  onPdfFilesChange,
   onPdfError,
 }: GenerationToolbarProps) {
   const { t } = useI18n();
@@ -60,8 +60,16 @@ export function GenerationToolbar({
   const setWebSearchProvider = useSettingsStore((s) => s.setWebSearchProvider);
   const generationWebSearchEnabled = useSettingsStore((s) => s.generationWebSearchEnabled);
   const setGenerationWebSearchEnabled = useSettingsStore((s) => s.setGenerationWebSearchEnabled);
+  const generationMode = useSettingsStore((s) => s.generationMode);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const allowMultiPdf = generationMode === 'paper';
+  const maxPdfCount = allowMultiPdf ? 3 : 1;
+  const pdfSummaryLabel = useMemo(() => {
+    if (pdfFiles.length === 0) return '';
+    if (pdfFiles.length === 1) return pdfFiles[0].name;
+    return language === 'zh-CN' ? `已选 ${pdfFiles.length} 篇论文` : `${pdfFiles.length} PDFs selected`;
+  }, [language, pdfFiles]);
 
   // Check if the selected web search provider has a valid config (API key or server-configured)
   const webSearchProvider = WEB_SEARCH_PROVIDERS[webSearchProviderId];
@@ -96,14 +104,42 @@ export function GenerationToolbar({
   const currentProviderConfig = providersConfig?.[currentProviderId];
 
   // PDF handler
-  const handleFileSelect = (file: File) => {
-    if (file.type !== 'application/pdf') return;
-    if (file.size > MAX_PDF_SIZE_BYTES) {
+  const handleFileSelect = (incomingFiles: File[]) => {
+    const nextFiles = incomingFiles.filter((file) => file.type === 'application/pdf');
+    if (nextFiles.some((file) => file.size > MAX_PDF_SIZE_BYTES)) {
       onPdfError(t('upload.fileTooLarge'));
       return;
     }
+
+    const merged = allowMultiPdf ? [...pdfFiles, ...nextFiles] : nextFiles.slice(0, 1);
+    const deduped = merged.filter((file, index, files) => {
+      const identity = `${file.name}:${file.size}:${file.lastModified}`;
+      return index === files.findIndex((candidate) => `${candidate.name}:${candidate.size}:${candidate.lastModified}` === identity);
+    });
+
+    if (deduped.length > maxPdfCount) {
+      onPdfError(
+        language === 'zh-CN'
+          ? '论文模式当前最多支持上传 3 篇 PDF。'
+          : 'Paper mode currently supports up to 3 PDF files.',
+      );
+      return;
+    }
+
     onPdfError(null);
-    onPdfFileChange(file);
+    onPdfFilesChange(deduped);
+  };
+
+  const movePdfFile = (fromIndex: number, toIndex: number) => {
+    if (toIndex < 0 || toIndex >= pdfFiles.length || fromIndex === toIndex) return;
+    const nextFiles = [...pdfFiles];
+    const [moved] = nextFiles.splice(fromIndex, 1);
+    nextFiles.splice(toIndex, 0, moved);
+    onPdfFilesChange(nextFiles);
+  };
+
+  const removePdfFile = (index: number) => {
+    onPdfFilesChange(pdfFiles.filter((_, fileIndex) => fileIndex !== index));
   };
 
   // ─── Pill button helper ─────────────────────────────
@@ -149,16 +185,16 @@ export function GenerationToolbar({
       {/* ── PDF (parser + upload) combined Popover ── */}
       <Popover>
         <PopoverTrigger asChild>
-          {pdfFile ? (
+          {pdfFiles.length > 0 ? (
             <button className={pillActive}>
               <Paperclip className="size-3.5" />
-              <span className="max-w-[100px] truncate">{pdfFile.name}</span>
+              <span className="max-w-[120px] truncate">{pdfSummaryLabel}</span>
               <span
                 role="button"
                 className="size-4 rounded-full inline-flex items-center justify-center hover:bg-violet-200 dark:hover:bg-violet-800 transition-colors"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onPdfFileChange(null);
+                  onPdfFilesChange([]);
                 }}
               >
                 <X className="size-2.5" />
@@ -206,66 +242,104 @@ export function GenerationToolbar({
           </div>
 
           {/* Upload area / file info */}
-          <div className="px-3 pb-3">
+          <div className="px-3 pb-3 space-y-3">
             <input
               type="file"
               ref={fileInputRef}
               className="hidden"
               accept=".pdf"
+              multiple={allowMultiPdf}
               onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) handleFileSelect(f);
+                const files = Array.from(e.target.files || []);
+                if (files.length > 0) handleFileSelect(files);
                 e.target.value = '';
               }}
             />
-            {pdfFile ? (
+            <div
+              className={cn(
+                'flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-4 transition-colors cursor-pointer',
+                isDragging
+                  ? 'border-violet-400 bg-violet-50 dark:bg-violet-950/20'
+                  : 'border-muted-foreground/20 hover:border-violet-300',
+              )}
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                const files = Array.from(e.dataTransfer.files || []);
+                if (files.length > 0) handleFileSelect(files);
+              }}
+            >
+              <Paperclip className="size-5 text-muted-foreground/50 mb-1.5" />
+              <p className="text-xs font-medium">
+                {allowMultiPdf
+                  ? language === 'zh-CN'
+                    ? '上传 2-3 篇 PDF'
+                    : 'Upload 2-3 PDFs'
+                  : t('toolbar.pdfUpload')}
+              </p>
+              <p className="text-[10px] text-muted-foreground/60 mt-0.5 text-center">
+                {allowMultiPdf
+                  ? language === 'zh-CN'
+                    ? '论文模式支持 1-3 篇 PDF，可在下方调整顺序'
+                    : 'Paper mode supports 1-3 PDFs. Reorder them below.'
+                  : t('upload.pdfSizeLimit')}
+              </p>
+            </div>
+
+            {pdfFiles.length > 0 ? (
               <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <div className="size-8 rounded-lg bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center shrink-0">
-                    <FileText className="size-4 text-violet-600 dark:text-violet-400" />
+                {pdfFiles.map((file, index) => (
+                  <div
+                    key={`${file.name}:${file.lastModified}:${file.size}`}
+                    className="rounded-lg border border-border/60 px-3 py-2"
+                  >
+                    <div className="flex items-center gap-2">
+                      <div className="size-8 rounded-lg bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center shrink-0">
+                        <FileText className="size-4 text-violet-600 dark:text-violet-400" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium truncate">{file.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {(file.size / 1024 / 1024).toFixed(2)} MB
+                        </p>
+                      </div>
+                      {allowMultiPdf ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            className="rounded-md border border-border/60 px-1.5 py-1 text-[10px] hover:bg-muted/60 disabled:opacity-40"
+                            disabled={index === 0}
+                            onClick={() => movePdfFile(index, index - 1)}
+                          >
+                            <ChevronLeft className="size-3 rotate-90" />
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded-md border border-border/60 px-1.5 py-1 text-[10px] hover:bg-muted/60 disabled:opacity-40"
+                            disabled={index === pdfFiles.length - 1}
+                            onClick={() => movePdfFile(index, index + 1)}
+                          >
+                            <ChevronLeft className="size-3 -rotate-90" />
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                    <button
+                      onClick={() => removePdfFile(index)}
+                      className="mt-2 w-full text-xs text-destructive hover:underline text-left"
+                    >
+                      {t('toolbar.removePdf')}
+                    </button>
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium truncate">{pdfFile.name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {(pdfFile.size / 1024 / 1024).toFixed(2)} MB
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => onPdfFileChange(null)}
-                  className="w-full text-xs text-destructive hover:underline text-left"
-                >
-                  {t('toolbar.removePdf')}
-                </button>
+                ))}
               </div>
-            ) : (
-              <div
-                className={cn(
-                  'flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-4 transition-colors cursor-pointer',
-                  isDragging
-                    ? 'border-violet-400 bg-violet-50 dark:bg-violet-950/20'
-                    : 'border-muted-foreground/20 hover:border-violet-300',
-                )}
-                onClick={() => fileInputRef.current?.click()}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragging(false);
-                  const f = e.dataTransfer.files?.[0];
-                  if (f) handleFileSelect(f);
-                }}
-              >
-                <Paperclip className="size-5 text-muted-foreground/50 mb-1.5" />
-                <p className="text-xs font-medium">{t('toolbar.pdfUpload')}</p>
-                <p className="text-[10px] text-muted-foreground/60 mt-0.5">
-                  {t('upload.pdfSizeLimit')}
-                </p>
-              </div>
-            )}
+            ) : null}
           </div>
         </PopoverContent>
       </Popover>

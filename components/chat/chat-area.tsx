@@ -13,6 +13,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { useChatSessions } from './use-chat-sessions';
 import { SessionList } from './session-list';
 import { LectureNotesView } from './lecture-notes-view';
+import { ResearchWorkbench } from './paper-workbench';
 
 interface ChatAreaProps {
   className?: string;
@@ -45,7 +46,7 @@ export interface ChatAreaRef {
   getLectureMessageId: (sessionId: string) => string | null;
   pauseBuffer: (sessionId: string) => void;
   resumeBuffer: (sessionId: string) => void;
-  switchToTab: (tab: 'lecture' | 'chat') => void;
+  switchToTab: (tab: 'lecture' | 'chat' | 'paper') => void;
 }
 
 const DEFAULT_WIDTH = 340;
@@ -73,6 +74,7 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
   ) => {
     const { t } = useI18n();
     const scenes = useStageStore((s) => s.scenes);
+    const stage = useStageStore((s) => s.stage);
     const {
       sessions,
       activeSessionType,
@@ -100,7 +102,7 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
       onStopSession,
     });
 
-    const [activeTab, setActiveTab] = useState<'lecture' | 'chat'>('lecture');
+    const [activeTab, setActiveTab] = useState<'lecture' | 'chat' | 'paper'>('lecture');
     const isDraggingRef = useRef(false);
     const [isDragging, setIsDragging] = useState(false);
     const bottomRef = useRef<HTMLDivElement>(null);
@@ -161,9 +163,20 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
       [endSession, onStopSession],
     );
 
-    const switchToTab = useCallback((tab: 'lecture' | 'chat') => {
-      setActiveTab(tab);
-    }, []);
+    const hasPaperWorkspace = Boolean(
+      stage?.paperContext ||
+        stage?.researchArtifacts?.length ||
+        stage?.toolPolicy?.allowRepoRead ||
+        stage?.toolPolicy?.allowDerivationCheck,
+    );
+    const effectiveActiveTab = !hasPaperWorkspace && activeTab === 'paper' ? 'lecture' : activeTab;
+
+    const switchToTab = useCallback(
+      (tab: 'lecture' | 'chat' | 'paper') => {
+        setActiveTab(tab === 'paper' && !hasPaperWorkspace ? 'lecture' : tab);
+      },
+      [hasPaperWorkspace],
+    );
 
     useImperativeHandle(ref, () => ({
       createSession,
@@ -240,8 +253,8 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
 
         <div className={cn('flex flex-col w-full h-full overflow-hidden', collapsed && 'hidden')}>
           <Tabs
-            value={activeTab}
-            onValueChange={(v) => setActiveTab(v as 'lecture' | 'chat')}
+            value={effectiveActiveTab}
+            onValueChange={(v) => switchToTab(v as 'lecture' | 'chat' | 'paper')}
             className="flex flex-col h-full gap-0"
           >
             {/* Tab header row */}
@@ -262,6 +275,12 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
                     </span>
                   )}
                 </TabsTrigger>
+                {hasPaperWorkspace && (
+                  <TabsTrigger value="paper" className="text-xs gap-1 flex-1">
+                    <BookOpen className="w-3.5 h-3.5" />
+                    {t('chat.tabs.paper')}
+                  </TabsTrigger>
+                )}
               </TabsList>
 
               {onCollapseChange && (
@@ -309,6 +328,12 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
                 )}
               </div>
             </TabsContent>
+
+            {hasPaperWorkspace && (
+              <TabsContent value="paper" className="flex-1 overflow-hidden flex flex-col">
+                <ResearchWorkbench currentSceneId={currentSceneId} />
+              </TabsContent>
+            )}
           </Tabs>
         </div>
       </div>

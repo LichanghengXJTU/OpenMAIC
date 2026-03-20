@@ -45,6 +45,7 @@ import type {
   GenerationCallbacks,
 } from './pipeline-types';
 import { createLogger } from '@/lib/logger';
+import { formatSceneEvidenceSummaryForPrompt } from './evidence-discipline';
 const log = createLogger('Generation');
 
 // ==================== Stage 2: Full Scenes (Two-Step) ====================
@@ -539,6 +540,11 @@ async function generateSlideContent(
     title: outline.title,
     description: outline.description,
     keyPoints: (outline.keyPoints || []).map((p, i) => `${i + 1}. ${p}`).join('\n'),
+    sceneContextBrief: outline.sceneContextBrief || '',
+    evidenceSummary: formatSceneEvidenceSummaryForPrompt({
+      language: outline.language === 'en-US' ? 'en-US' : 'zh-CN',
+      evidenceSummary: outline.evidenceSummary,
+    }),
     elements: '（根据要点自动生成）',
     assignedImages: assignedImagesText,
     canvas_width: canvasWidth,
@@ -643,6 +649,11 @@ async function generateQuizContent(
     title: outline.title,
     description: outline.description,
     keyPoints: (outline.keyPoints || []).map((p, i) => `${i + 1}. ${p}`).join('\n'),
+    sceneContextBrief: outline.sceneContextBrief || '',
+    evidenceSummary: formatSceneEvidenceSummaryForPrompt({
+      language: outline.language === 'en-US' ? 'en-US' : 'zh-CN',
+      evidenceSummary: outline.evidenceSummary,
+    }),
     questionCount: quizConfig.questionCount,
     difficulty: quizConfig.difficulty,
     questionTypes: quizConfig.questionTypes.join(', '),
@@ -927,6 +938,11 @@ export async function generateSceneActions(
       title: outline.title,
       keyPoints: (outline.keyPoints || []).map((p, i) => `${i + 1}. ${p}`).join('\n'),
       description: outline.description,
+      sceneContextBrief: outline.sceneContextBrief || '',
+      evidenceSummary: formatSceneEvidenceSummaryForPrompt({
+        language: outline.language === 'en-US' ? 'en-US' : 'zh-CN',
+        evidenceSummary: outline.evidenceSummary,
+      }),
       elements: elementsText,
       courseContext: buildCourseContext(ctx),
       agents: agentsText,
@@ -956,6 +972,11 @@ export async function generateSceneActions(
       title: outline.title,
       keyPoints: (outline.keyPoints || []).map((p, i) => `${i + 1}. ${p}`).join('\n'),
       description: outline.description,
+      sceneContextBrief: outline.sceneContextBrief || '',
+      evidenceSummary: formatSceneEvidenceSummaryForPrompt({
+        language: outline.language === 'en-US' ? 'en-US' : 'zh-CN',
+        evidenceSummary: outline.evidenceSummary,
+      }),
       questions: questionsText,
       courseContext: buildCourseContext(ctx),
       agents: agentsText,
@@ -1232,6 +1253,9 @@ export function createSceneWithActions(
       type: 'slide',
       title: outline.title,
       order: outline.order,
+      paperSection: outline.paperSection,
+      evidenceRefs: outline.evidenceRefs,
+      evidenceSummary: outline.evidenceSummary,
       content: {
         type: 'slide',
         canvas: slide,
@@ -1247,6 +1271,9 @@ export function createSceneWithActions(
       type: 'quiz',
       title: outline.title,
       order: outline.order,
+      paperSection: outline.paperSection,
+      evidenceRefs: outline.evidenceRefs,
+      evidenceSummary: outline.evidenceSummary,
       content: {
         type: 'quiz',
         questions: content.questions,
@@ -1262,6 +1289,9 @@ export function createSceneWithActions(
       type: 'interactive',
       title: outline.title,
       order: outline.order,
+      paperSection: outline.paperSection,
+      evidenceRefs: outline.evidenceRefs,
+      evidenceSummary: outline.evidenceSummary,
       content: {
         type: 'interactive',
         url: '',
@@ -1278,6 +1308,9 @@ export function createSceneWithActions(
       type: 'pbl',
       title: outline.title,
       order: outline.order,
+      paperSection: outline.paperSection,
+      evidenceRefs: outline.evidenceRefs,
+      evidenceSummary: outline.evidenceSummary,
       content: {
         type: 'pbl',
         projectConfig: content.projectConfig,

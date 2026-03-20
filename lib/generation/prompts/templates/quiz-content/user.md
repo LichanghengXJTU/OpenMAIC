@@ -1,6 +1,8 @@
 Title: {{title}}
 Description: {{description}}
 Test Points: {{keyPoints}}
+Scene Context Brief: {{sceneContextBrief}}
+Evidence Summary: {{evidenceSummary}}
 Question Count: {{questionCount}}, Difficulty: {{difficulty}}, Question Types: {{questionTypes}}
 
 **Language Requirement**: Questions and options must be in the same language as the title and description above.

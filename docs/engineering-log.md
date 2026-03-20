@@ -186,5 +186,127 @@ Close out Sprint 0 without widening the feature surface:
 
 - `gh auth login` still needs to be completed before `pnpm fork:setup` can create/configure `origin`
 - no personal fork remote exists yet, so this branch cannot be pushed in this session
-- `server-providers.yml` still contains a placeholder key only; provider-backed generation was intentionally not run
+- `server-providers.yml` is no longer placeholder-only, but the currently configured provider credentials still fail `/api/verify-model` with an invalid/unauthorized response
 - the 10-sample baseline capture and the 2-3 sample smoke regression remain pending until a real provider key is configured
+
+## 2026-03-20 Preflight Diagnostics Follow-up
+
+### Goal
+
+Tighten Sprint 0 baseline diagnostics so the remaining blocker is reported correctly:
+
+- normalize `/api/verify-model` errors into stable, redacted messages
+- make baseline preflight classify invalid credentials as `authentication_failed`
+- document the difference between placeholder, missing, and invalid provider keys
+
+### What Changed
+
+- Added shared provider-verification helpers for:
+  - secret redaction in provider verification errors
+  - stable `/api/verify-model` error normalization
+  - reusable baseline preflight failure classification and summary text
+- Updated `app/api/verify-model/route.ts` to return normalized, redacted error messages instead of surfacing raw upstream text
+- Updated `data/baseline/automation/run-samples.mjs` to import the shared preflight classification helpers and pass through HTTP status context from `/api/verify-model`
+- Added a Node-native `preflight:test` script and test coverage for placeholder, missing, invalid credential, model-not-found, gateway-unreachable, and unknown fallback cases
+- Updated the Sprint 0 baseline SOP to explain the common preflight failure categories explicitly
+
+### Verification
+
+- `pnpm preflight:test`
+- `pnpm lint`
+- `pnpm exec tsc --noEmit`
+- `curl http://127.0.0.1:3000/api/health`
+- `curl http://127.0.0.1:3000/api/server-providers`
+- `curl -X POST http://127.0.0.1:3000/api/verify-model ...`
+- `BASE_URL=http://127.0.0.1:3000 RUN_DIR=$(mktemp -d ...) pnpm baseline:preflight`
+
+### Current Blocker
+
+- Sprint 0 is no longer blocked by placeholder-only provider config
+- the current blocker is an invalid or unauthorized provider credential during `/api/verify-model`
+- the upstream baseline run and smoke samples remain blocked until a valid provider key is configured locally
+
+## 2026-03-20 Gateway Preflight Recheck
+
+### Goal
+
+Re-run the documented preflight with emphasis on confirming whether the gateway is reachable from this machine.
+
+### Verification
+
+- `pnpm preflight:test`
+- `curl http://127.0.0.1:3000/api/health`
+- `curl http://127.0.0.1:3000/api/server-providers`
+- `curl -X POST http://127.0.0.1:3000/api/verify-model ...`
+- direct upstream gateway probe to `https://api.openai.com/v1/models` with the configured provider key
+- upstream baseline worktree runtime check on `http://127.0.0.1:3100` for `/api/health`, `/api/server-providers`, and `/api/verify-model`
+- `BASE_URL=http://127.0.0.1:3000 RUN_DIR=artifacts/baseline/runs/2026-03-20-upstream-baseline pnpm baseline:preflight`
+
+### Result
+
+- Gateway reachability is no longer the blocker:
+  - direct gateway probe returned `401 Unauthorized` within the timeout window
+  - `/api/verify-model` returned quickly with an invalid-credential response instead of timing out
+- refreshed baseline preflight artifact now reports `authentication_failed` instead of `gateway_unreachable`
+- current run artifact path: `artifacts/baseline/runs/2026-03-20-upstream-baseline/preflight.json`
+
+### Current Blocker
+
+- the configured gateway is reachable from this machine
+- the configured OpenAI credential is invalid or unauthorized for model verification
+- baseline samples remain blocked until a valid provider key is configured locally
+
+## 2026-03-20 Bold Sprint 1 Paper Workbench
+
+### Goal
+
+Implement the bold Sprint 1 paper-reading slice from the upgrade plan without opening high-risk tool surfaces:
+
+- make `paper mode` a complete product path instead of a prompt-only branch
+- add structured paper sections and scene-linked evidence refs
+- add an in-classroom `Paper` workspace tab and richer research-notes export
+- persist `paperContext`, `researchSources`, and `generationMode` through the real local workflow
+
+### What Changed
+
+- Extended the shared paper data model with:
+  - `PaperSection`
+  - `PaperEvidenceRef`
+  - `discussionPrompts`
+  - `readingChecklist`
+  - `evidenceRefs`
+- Upgraded paper-context generation to produce:
+  - fixed scene sections for overview / problem / method / formula-or-reasoning / experiment / limitations / quiz
+  - evidence refs from formulas, figures/tables, and claim-gap placeholders
+  - search-source enrichment for paper mode when web search is enabled
+- Wired paper metadata through persistence:
+  - scene-level `paperSection` and `evidenceRefs`
+  - stage-level `paperContext`, `researchSources`, and `generationMode`
+- Added a classroom `Paper` tab inside the existing chat area that shows:
+  - paper map
+  - contributions
+  - method flow
+  - reading checklist
+  - limitations
+  - discussion prompts
+  - evidence cards with scene jump links
+  - background sources
+- Upgraded research-notes export to include:
+  - discussion prompts
+  - reading checklist
+  - background sources
+  - evidence appendix
+- Updated paper-mode UI copy so generation-preview steps read like a paper walkthrough instead of a generic lesson flow
+- Added a paper-mode badge in the classroom header
+
+### Verification
+
+- `pnpm lint`
+- `pnpm exec tsc --noEmit`
+- `pnpm build`
+
+### Remaining Scope for Later Sprints
+
+- no standalone `citation-verify` route yet; evidence is still a structured explainability layer, not claim-level verification
+- no multi-paper comparison flow yet
+- no repo read / derivation check / sandbox execution yet

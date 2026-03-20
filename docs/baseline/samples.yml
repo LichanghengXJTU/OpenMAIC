@@ -17,100 +17,100 @@ defaults:
 samples:
   - id: topic-01
     track: difficult-topic
-    title: TODO
-    input_ref: TODO
+    title: "Virtual Memory: Demand Paging, LRU, and Clock"
+    input_ref: Explain virtual memory, page faults, demand paging, and compare LRU with Clock replacement.
     entry_path: topic
     required_exports:
       - pptx
       - resource-pack
-    notes: Fill with a difficult course concept such as virtual memory or TCP congestion control.
+    notes: Baseline topic sample for operating systems fundamentals.
 
   - id: topic-02
     track: difficult-topic
-    title: TODO
-    input_ref: TODO
+    title: TCP Congestion Control
+    input_ref: Teach slow start, congestion avoidance, AIMD, fast retransmit, and fast recovery in TCP.
     entry_path: topic
     required_exports:
       - pptx
       - resource-pack
-    notes: Fill with a second difficult course concept.
+    notes: Baseline topic sample for networking control logic.
 
   - id: topic-03
     track: difficult-topic
-    title: TODO
-    input_ref: TODO
+    title: Paxos Consensus
+    input_ref: Explain Paxos roles, quorum logic, proposal flow, and failure recovery with examples.
     entry_path: topic
     required_exports:
       - pptx
       - resource-pack
-    notes: Fill with a third difficult course concept.
+    notes: Baseline topic sample for distributed systems consensus.
 
   - id: topic-04
     track: difficult-topic
-    title: TODO
-    input_ref: TODO
+    title: Transformer Self-Attention
+    input_ref: Teach self-attention, positional encoding, and multi-head attention in Transformers.
     entry_path: topic
     required_exports:
       - pptx
       - resource-pack
-    notes: Fill with a fourth difficult course concept.
+    notes: Baseline topic sample for modern deep learning architecture.
 
   - id: topic-05
     track: difficult-topic
-    title: TODO
-    input_ref: TODO
+    title: "Backpropagation and Residual Connections"
+    input_ref: Explain backpropagation, vanishing gradients, and why residual connections help deep networks.
     entry_path: topic
     required_exports:
       - pptx
       - resource-pack
-    notes: Fill with a fifth difficult course concept.
+    notes: Baseline topic sample for neural network optimization.
 
   - id: paper-01
     track: paper-reading
-    title: TODO
-    input_ref: TODO
+    title: Attention Is All You Need
+    input_ref: Vaswani et al., 2017. Attention Is All You Need. NeurIPS.
     entry_path: paper
     required_exports:
       - pptx
       - resource-pack
-    notes: Use the in-app paper-reading path with a classic paper topic or citation entry.
+    notes: Citation-driven paper reading sample for transformer architecture.
 
   - id: paper-02
     track: paper-reading
-    title: TODO
-    input_ref: TODO
+    title: Deep Residual Learning for Image Recognition
+    input_ref: He et al., 2016. Deep Residual Learning for Image Recognition. CVPR.
     entry_path: paper
     required_exports:
       - pptx
       - resource-pack
-    notes: Use the in-app paper-reading path with a second classic paper.
+    notes: Citation-driven paper reading sample for residual networks.
 
   - id: paper-03
     track: paper-reading
-    title: TODO
-    input_ref: TODO
+    title: The Google File System
+    input_ref: Ghemawat, Gobioff, and Leung, 2003. The Google File System. SOSP.
     entry_path: paper
     required_exports:
       - pptx
       - resource-pack
-    notes: Use the in-app paper-reading path with a third classic paper.
+    notes: Citation-driven paper reading sample for large-scale storage systems.
 
   - id: paper-04
     track: paper-reading
-    title: TODO
-    input_ref: relative/path/to/source-paper-04.pdf
+    title: Attention Is All You Need (PDF)
+    input_ref: data/baseline/papers/attention-is-all-you-need.pdf
     entry_path: pdf
     required_exports:
       - pptx
       - resource-pack
-    notes: Use the PDF upload flow with a locally available paper PDF.
+    notes: PDF-based paper reading sample using a local transformer paper copy.
 
   - id: paper-05
     track: paper-reading
-    title: TODO
-    input_ref: relative/path/to/source-paper-05.pdf
+    title: MapReduce (PDF)
+    input_ref: data/baseline/papers/mapreduce.pdf
     entry_path: pdf
     required_exports:
       - pptx
       - resource-pack
-    notes: Use the PDF upload flow with a second locally available paper PDF.
+    notes: PDF-based paper reading sample using a local systems paper copy.

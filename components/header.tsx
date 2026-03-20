@@ -9,6 +9,7 @@ import {
   Loader2,
   Download,
   FileDown,
+  FileText,
   Package,
 } from 'lucide-react';
 import { useI18n } from '@/lib/hooks/use-i18n';
@@ -39,9 +40,11 @@ export function Header({ currentSceneTitle }: HeaderProps) {
   const needsSetup = !currentModelId;
 
   // Export
-  const { exporting: isExporting, exportPPTX, exportResourcePack } = useExportPPTX();
+  const { exporting: isExporting, exportPPTX, exportResourcePack, exportResearchNotes } =
+    useExportPPTX();
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportRef = useRef<HTMLDivElement>(null);
+  const stage = useStageStore((s) => s.stage);
   const scenes = useStageStore((s) => s.scenes);
   const generatingOutlines = useStageStore((s) => s.generatingOutlines);
   const failedOutlines = useStageStore((s) => s.failedOutlines);
@@ -91,9 +94,17 @@ export function Header({ currentSceneTitle }: HeaderProps) {
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div className="flex flex-col min-w-0">
-            <span className="text-[10px] uppercase tracking-widest font-bold text-gray-400 dark:text-gray-500 mb-0.5">
-              {t('stage.currentScene')}
-            </span>
+            <div className="flex items-center gap-2 mb-0.5 min-w-0">
+              <span className="text-[10px] uppercase tracking-widest font-bold text-gray-400 dark:text-gray-500">
+                {t('stage.currentScene')}
+              </span>
+              {(stage?.generationMode === 'paper' || stage?.paperContext) && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-cyan-200/70 bg-cyan-50 px-2 py-0.5 text-[10px] font-semibold text-cyan-700 dark:border-cyan-800/60 dark:bg-cyan-950/30 dark:text-cyan-300">
+                  <FileText className="size-3" />
+                  {t('toolbar.modePaper')}
+                </span>
+              )}
+            </div>
             <h1
               className="text-xl font-bold text-gray-800 dark:text-gray-200 tracking-tight truncate"
               suppressHydrationWarning
@@ -291,6 +302,23 @@ export function Header({ currentSceneTitle }: HeaderProps) {
                   </div>
                 </div>
               </button>
+              {stage?.paperContext && (
+                <button
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    exportResearchNotes();
+                  }}
+                  className="w-full px-4 py-2.5 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors flex items-center gap-2.5"
+                >
+                  <FileText className="w-4 h-4 text-gray-400 shrink-0" />
+                  <div>
+                    <div>{t('export.researchNotes')}</div>
+                    <div className="text-[11px] text-gray-400 dark:text-gray-500">
+                      {t('export.researchNotesDesc')}
+                    </div>
+                  </div>
+                </button>
+              )}
             </div>
           )}
         </div>

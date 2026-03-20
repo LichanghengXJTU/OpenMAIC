@@ -1,1 +1,8 @@
-export type DialogForExportTypes = 'image' | 'pdf' | 'json' | 'pptx' | 'pptist' | '';
+export type DialogForExportTypes =
+  | 'image'
+  | 'pdf'
+  | 'json'
+  | 'pptx'
+  | 'pptist'
+  | 'research-notes'
+  | '';

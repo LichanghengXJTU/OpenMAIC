@@ -23,10 +23,28 @@ import { db } from '@/lib/utils/database';
 import { MAX_PDF_CONTENT_CHARS, MAX_VISION_IMAGES } from '@/lib/constants/generation';
 import { nanoid } from 'nanoid';
 import type { Stage } from '@/lib/types/stage';
-import type { SceneOutline, PdfImage, ImageMapping } from '@/lib/types/generation';
+import type {
+  OutlineSseDiagnostics,
+  PaperContext,
+  PaperInputState,
+  ResearchWorkflowPlan,
+  ResearchWorkflowRun,
+  ResearchTaskMeta,
+  ResearchWorkspacePatch,
+  SceneOutline,
+  PdfImage,
+  ImageMapping,
+  SinglePaperContext,
+} from '@/lib/types/generation';
+import type { ParsedPdfContent } from '@/lib/types/pdf';
 import { AgentRevealModal } from '@/components/agent/agent-reveal-modal';
 import { createLogger } from '@/lib/logger';
-import { type GenerationSessionState, ALL_STEPS, getActiveSteps } from './types';
+import {
+  type GenerationSessionState,
+  ALL_STEPS,
+  getActiveSteps,
+  normalizeGenerationSessionState,
+} from './types';
 import { StepVisualizer } from './components/visualizers';
 import {
   isWebSearchEnabled,
@@ -35,8 +53,101 @@ import {
 } from '@/lib/generation/tool-policy';
 import type { GenerationResumeParams } from '@/lib/generation/session-resume';
 import type { ToolPolicy } from '@/lib/types/generation';
+import {
+  buildComparePaperContext,
+  buildFallbackPaperContext,
+  buildPaperContextFromParsedPdf,
+} from '@/lib/generation/paper-mode';
+import {
+  applyResearchWorkspacePatch,
+  normalizeResearchWorkspace,
+} from '@/lib/research/workspace';
+import type {
+  OutlineErrorEventPayload,
+  OutlineRetryEventPayload,
+} from '@/lib/generation/outline-diagnostics';
 
 const log = createLogger('GenerationPreview');
+
+function stripPdfExtension(fileName: string | undefined): string {
+  return String(fileName || '').replace(/\.pdf$/i, '').trim();
+}
+
+function prefixPdfImages(
+  inputId: string,
+  images: PdfImage[],
+  shouldPrefix: boolean,
+): PdfImage[] {
+  if (!shouldPrefix) return images;
+  return images.map((image) => ({
+    ...image,
+    id: `${inputId}_${image.id}`,
+  }));
+}
+
+function buildCombinedPdfText(paperInputs: PaperInputState[], language: 'zh-CN' | 'en-US'): string {
+  return paperInputs
+    .map((input, index) => {
+      const title = input.title || stripPdfExtension(input.pdfFileName) || `Paper ${index + 1}`;
+      const heading = language === 'zh-CN' ? `【论文 ${index + 1}】${title}` : `[Paper ${index + 1}] ${title}`;
+      return `${heading}\n${input.parsedPdfText || ''}`.trim();
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function buildPaperSearchQuery(currentSession: GenerationSessionState): string {
+  const paperTitles = (currentSession.paperInputs || [])
+    .map((input) => input.title || stripPdfExtension(input.pdfFileName))
+    .filter(Boolean);
+  if (paperTitles.length === 0) {
+    return currentSession.requirements.requirement;
+  }
+
+  return [currentSession.requirements.requirement, ...paperTitles].filter(Boolean).join(' ');
+}
+
+function syncSessionResearchWorkspace(
+  session: GenerationSessionState,
+  workspace = session.researchWorkspace,
+): GenerationSessionState {
+  return normalizeGenerationSessionState({
+    ...session,
+    researchWorkspace: normalizeResearchWorkspace({
+      language: session.requirements.language,
+      mode: session.requirements.mode,
+      requirement: session.requirements.requirement,
+      toolPolicy: session.requirements.toolPolicy,
+      workspace,
+      paperInputs: session.paperInputs,
+      paperContext: session.paperContext,
+      researchSources: session.researchSources,
+      researchArtifacts: session.researchArtifacts,
+    }),
+  });
+}
+
+function applyResearchResultToSession(
+  session: GenerationSessionState,
+  data: {
+    workspacePatch?: ResearchWorkspacePatch;
+    taskMeta?: ResearchTaskMeta;
+    researchContext?: string;
+  },
+): GenerationSessionState {
+  const workspace = applyResearchWorkspacePatch({
+    language: session.requirements.language,
+    workspace: session.researchWorkspace,
+    patch: data.workspacePatch,
+  });
+
+  return syncSessionResearchWorkspace({
+    ...session,
+    researchWorkspace: workspace,
+    researchContext:
+      data.taskMeta?.researchContext || data.researchContext || session.researchContext,
+  });
+}
 
 function GenerationPreviewContent() {
   const router = useRouter();
@@ -52,9 +163,9 @@ function GenerationPreviewContent() {
   const [statusMessage, setStatusMessage] = useState('');
   const [streamingOutlines, setStreamingOutlines] = useState<SceneOutline[] | null>(null);
   const [truncationWarnings, setTruncationWarnings] = useState<string[]>([]);
-  const [webSearchSources, setWebSearchSources] = useState<Array<{ title: string; url: string }>>(
-    [],
-  );
+  const [webSearchSources, setWebSearchSources] = useState<
+    Array<{ title: string; url: string; summary?: string }>
+  >([]);
   const [showAgentReveal, setShowAgentReveal] = useState(false);
   const [generatedAgents, setGeneratedAgents] = useState<
     Array<{
@@ -80,7 +191,7 @@ function GenerationPreviewContent() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved) as GenerationSessionState;
-        setSession(parsed);
+        setSession(normalizeGenerationSessionState(parsed));
       } catch (e) {
         log.error('Failed to parse generation session:', e);
       }
@@ -101,6 +212,7 @@ function GenerationPreviewContent() {
     const settings = useSettingsStore.getState();
     const imageProviderConfig = settings.imageProvidersConfig?.[settings.imageProviderId];
     const videoProviderConfig = settings.videoProvidersConfig?.[settings.videoProviderId];
+    const webSearchConfig = settings.webSearchProvidersConfig?.[settings.webSearchProviderId];
     const resolvedToolPolicy = normalizeToolPolicy(toolPolicy);
     return {
       'Content-Type': 'application/json',
@@ -119,10 +231,88 @@ function GenerationPreviewContent() {
       'x-video-model': settings.videoModelId || '',
       'x-video-api-key': videoProviderConfig?.apiKey || '',
       'x-video-base-url': videoProviderConfig?.baseUrl || '',
+      // Web search provider
+      'x-web-search-api-key': webSearchConfig?.apiKey || '',
+      'x-web-search-provider': settings.webSearchProviderId || '',
+      'x-web-search-base-url': webSearchConfig?.baseUrl || '',
       // Media generation toggles
       'x-image-generation-enabled': String(resolvedToolPolicy.allowImageGeneration),
       'x-video-generation-enabled': String(resolvedToolPolicy.allowVideoGeneration),
     };
+  };
+
+  const runResearchPlanRequest = async <T extends Record<string, unknown>>(
+    body: T,
+    toolPolicy?: Partial<ToolPolicy>,
+    signal?: AbortSignal,
+  ) => {
+    const response = await fetch('/api/research/run-plan', {
+      method: 'POST',
+      headers: getApiHeaders(toolPolicy),
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    const data = await response.json().catch(() => ({ error: 'Research workflow failed' }));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'Research workflow failed');
+    }
+
+    return data as {
+      success: true;
+      plan?: ResearchWorkflowPlan;
+      taskRuns?: ResearchWorkflowRun[];
+      workspacePatch?: ResearchWorkspacePatch;
+      researchContext?: string;
+    };
+  };
+
+  const runPaperResearchBootstrap = async (
+    currentSession: GenerationSessionState,
+    toolPolicy?: Partial<ToolPolicy>,
+    signal?: AbortSignal,
+  ) => {
+    const workspace = normalizeResearchWorkspace({
+      language: currentSession.requirements.language,
+      mode: currentSession.requirements.mode,
+      requirement: currentSession.requirements.requirement,
+      toolPolicy: currentSession.requirements.toolPolicy,
+      workspace: currentSession.researchWorkspace,
+      paperInputs: currentSession.paperInputs,
+      paperContext: currentSession.paperContext,
+      researchSources: currentSession.researchSources,
+      researchArtifacts: currentSession.researchArtifacts,
+    });
+    if (!workspace.paperContext) {
+      return currentSession;
+    }
+
+    const data = await runResearchPlanRequest(
+      {
+        language: currentSession.requirements.language,
+        intent: 'paper_bootstrap',
+        trigger: 'auto_bootstrap',
+        mode: currentSession.requirements.mode,
+        workspace,
+        query: buildPaperSearchQuery(currentSession),
+        researchContext: currentSession.researchContext,
+        toolPolicy,
+      },
+      toolPolicy,
+      signal,
+    );
+
+    return applyResearchResultToSession(currentSession, data);
+  };
+
+  const formatOutlineFailureMessage = (
+    event: Partial<OutlineErrorEventPayload | OutlineRetryEventPayload> & { error?: string },
+  ) => {
+    const parts = [event.error || t('generation.outlineGenerateFailed')];
+    if (event.failureKind) parts.push(`failureKind=${event.failureKind}`);
+    if (typeof event.fallbackUsed === 'boolean') parts.push(`fallbackUsed=${event.fallbackUsed}`);
+    if (event.rawPreview) parts.push(`preview=${event.rawPreview}`);
+    return parts.join(' | ');
   };
 
   // Auto-start generation when session is loaded
@@ -150,6 +340,76 @@ function GenerationPreviewContent() {
       currentSession.requirements.mode,
       currentSession.requirements.toolPolicy,
     );
+    const persistOutlineDiagnostics = (diagnostics: OutlineSseDiagnostics) => {
+      const shouldMarkBootstrapNeedsReview = diagnostics.fallbackUsed;
+      const nextWorkspace = shouldMarkBootstrapNeedsReview
+        ? applyResearchWorkspacePatch({
+            language: currentSession.requirements.language,
+            workspace: currentSession.researchWorkspace,
+            patch: {
+              bootstrapStatus:
+                currentSession.researchWorkspace?.bootstrapStatus === 'failed'
+                  ? 'failed'
+                  : 'needs_review',
+            },
+          })
+        : currentSession.researchWorkspace;
+
+      currentSession = syncSessionResearchWorkspace({
+        ...currentSession,
+        outlineSseDiagnostics: diagnostics,
+        researchWorkspace: nextWorkspace,
+      });
+      setSession(currentSession);
+      sessionStorage.setItem('generationSession', JSON.stringify(currentSession));
+    };
+    const buildRetryDiagnostics = (
+      event: OutlineRetryEventPayload,
+      outlineCount = 0,
+    ): OutlineSseDiagnostics => ({
+      finalEventType: 'retry',
+      retryCount: event.attempt,
+      outlineCount,
+      attemptCount: event.attempt,
+      failureKind: event.failureKind,
+      rawPreview: event.rawPreview || '',
+      fallbackUsed: event.fallbackUsed,
+      error: event.error,
+      model: event.model,
+    });
+    const buildErrorDiagnostics = (
+      event: OutlineErrorEventPayload,
+      outlineCount = 0,
+    ): OutlineSseDiagnostics => ({
+      finalEventType: 'error',
+      retryCount: Math.max(event.attempt - 1, 0),
+      outlineCount,
+      attemptCount: event.attempt,
+      failureKind: event.failureKind,
+      rawPreview: event.rawPreview || '',
+      fallbackUsed: event.fallbackUsed,
+      error: event.error,
+      model: event.model,
+    });
+    const buildDoneDiagnostics = (
+      diagnostics: Partial<OutlineSseDiagnostics> | undefined,
+      outlineCount: number,
+    ): OutlineSseDiagnostics => {
+      const attemptCount = diagnostics?.attemptCount || 1;
+      return {
+        finalEventType: 'done',
+        retryCount:
+          diagnostics?.retryCount ??
+          Math.max(attemptCount - 1, 0),
+        outlineCount: diagnostics?.outlineCount ?? outlineCount,
+        attemptCount,
+        failureKind: diagnostics?.failureKind,
+        rawPreview: diagnostics?.rawPreview || '',
+        fallbackUsed: Boolean(diagnostics?.fallbackUsed),
+        error: diagnostics?.error,
+        model: diagnostics?.model,
+      };
+    };
 
     setError(null);
     setCurrentStepIndex(0);
@@ -159,7 +419,15 @@ function GenerationPreviewContent() {
       let activeSteps = getActiveSteps(currentSession);
 
       // Determine if we need the PDF analysis step
-      const hasPdfToAnalyze = !!currentSession.pdfStorageKey && !currentSession.pdfText;
+      const hasPaperInputsToAnalyze =
+        currentSession.requirements.mode === 'paper' &&
+        Boolean(
+          currentSession.paperInputs?.some(
+            (input) => input.pdfStorageKey && !input.parsedPdfText,
+          ),
+        );
+      const hasPdfToAnalyze =
+        hasPaperInputsToAnalyze || (!!currentSession.pdfStorageKey && !currentSession.pdfText);
       // If no PDF to analyze, skip to the next available step
       if (!hasPdfToAnalyze) {
         const firstNonPdfIdx = activeSteps.findIndex((s) => s.id !== 'pdf-analysis');
@@ -169,102 +437,284 @@ function GenerationPreviewContent() {
       // Step 0: Parse PDF if needed
       if (hasPdfToAnalyze) {
         log.debug('=== Generation Preview: Parsing PDF ===');
-        const pdfBlob = await loadPdfBlob(currentSession.pdfStorageKey!);
-        if (!pdfBlob) {
-          throw new Error(t('generation.pdfLoadFailed'));
-        }
+        const warnings: string[] = [];
+        let updatedSession: GenerationSessionState;
 
-        // Ensure pdfBlob is a valid Blob with content
-        if (!(pdfBlob instanceof Blob) || pdfBlob.size === 0) {
-          log.error('Invalid PDF blob:', {
-            type: typeof pdfBlob,
-            size: pdfBlob instanceof Blob ? pdfBlob.size : 'N/A',
-          });
-          throw new Error(t('generation.pdfLoadFailed'));
-        }
+        if (hasPaperInputsToAnalyze && currentSession.paperInputs?.length) {
+          const shouldPrefixImages = currentSession.paperInputs.length > 1;
+          const parsedPaperInputs: PaperInputState[] = [];
+          const comparePapers: Array<{
+            input: { id: string; title: string };
+            context: SinglePaperContext;
+          }> = [];
+          const combinedPdfImages: PdfImage[] = [];
+          const combinedImageStorageIds: string[] = [];
 
-        // Wrap as a File to guarantee multipart/form-data with correct content-type
-        const pdfFile = new File([pdfBlob], currentSession.pdfFileName || 'document.pdf', {
-          type: 'application/pdf',
-        });
+          for (const input of currentSession.paperInputs) {
+            let nextInput: PaperInputState = input;
 
-        const parseFormData = new FormData();
-        parseFormData.append('pdf', pdfFile);
+            if (input.pdfStorageKey && !input.parsedPdfText) {
+              const pdfBlob = await loadPdfBlob(input.pdfStorageKey);
+              if (!pdfBlob || !(pdfBlob instanceof Blob) || pdfBlob.size === 0) {
+                throw new Error(
+                  `${input.title || stripPdfExtension(input.pdfFileName)}: ${t('generation.pdfLoadFailed')}`,
+                );
+              }
 
-        if (currentSession.pdfProviderId) {
-          parseFormData.append('providerId', currentSession.pdfProviderId);
-        }
-        if (currentSession.pdfProviderConfig?.apiKey?.trim()) {
-          parseFormData.append('apiKey', currentSession.pdfProviderConfig.apiKey);
-        }
-        if (currentSession.pdfProviderConfig?.baseUrl?.trim()) {
-          parseFormData.append('baseUrl', currentSession.pdfProviderConfig.baseUrl);
-        }
+              const pdfFile = new File([pdfBlob], input.pdfFileName || `${input.title}.pdf`, {
+                type: 'application/pdf',
+              });
+              const parseFormData = new FormData();
+              parseFormData.append('pdf', pdfFile);
 
-        const parseResponse = await fetch('/api/parse-pdf', {
-          method: 'POST',
-          body: parseFormData,
-          signal,
-        });
+              if (input.pdfProviderId) {
+                parseFormData.append('providerId', input.pdfProviderId);
+              }
+              if (input.pdfProviderConfig?.apiKey?.trim()) {
+                parseFormData.append('apiKey', input.pdfProviderConfig.apiKey);
+              }
+              if (input.pdfProviderConfig?.baseUrl?.trim()) {
+                parseFormData.append('baseUrl', input.pdfProviderConfig.baseUrl);
+              }
 
-        if (!parseResponse.ok) {
-          const errorData = await parseResponse.json();
-          throw new Error(errorData.error || t('generation.pdfParseFailed'));
-        }
+              const parseResponse = await fetch('/api/parse-pdf', {
+                method: 'POST',
+                body: parseFormData,
+                signal,
+              });
 
-        const parseResult = await parseResponse.json();
-        if (!parseResult.success || !parseResult.data) {
-          throw new Error(t('generation.pdfParseFailed'));
-        }
+              if (!parseResponse.ok) {
+                const errorData = await parseResponse.json().catch(() => ({ error: '' }));
+                throw new Error(
+                  `${input.title || stripPdfExtension(input.pdfFileName)}: ${errorData.error || t('generation.pdfParseFailed')}`,
+                );
+              }
 
-        let pdfText = parseResult.data.text as string;
+              const parseResult = await parseResponse.json();
+              if (!parseResult.success || !parseResult.data) {
+                throw new Error(
+                  `${input.title || stripPdfExtension(input.pdfFileName)}: ${t('generation.pdfParseFailed')}`,
+                );
+              }
 
-        // Truncate if needed
-        if (pdfText.length > MAX_PDF_CONTENT_CHARS) {
-          pdfText = pdfText.substring(0, MAX_PDF_CONTENT_CHARS);
-        }
+              const parsedPdf = parseResult.data as ParsedPdfContent;
+              let parsedPdfText = parsedPdf.text || '';
+              if (parsedPdfText.length > MAX_PDF_CONTENT_CHARS) {
+                parsedPdfText = parsedPdfText.substring(0, MAX_PDF_CONTENT_CHARS);
+                warnings.push(
+                  `${input.title || stripPdfExtension(input.pdfFileName)}: ${t('generation.textTruncated').replace('{n}', String(MAX_PDF_CONTENT_CHARS))}`,
+                );
+              }
 
-        // Create image metadata and store images
-        // Prefer metadata.pdfImages (both parsers now return this)
-        const rawPdfImages = parseResult.data.metadata?.pdfImages;
-        const images = rawPdfImages
-          ? rawPdfImages.map(
-              (img: {
+              const rawPdfImages = parsedPdf.metadata?.pdfImages;
+              const rawImages: Array<{
                 id: string;
-                src?: string;
-                pageNumber?: number;
+                src: string;
+                pageNumber: number;
                 description?: string;
                 width?: number;
                 height?: number;
-              }) => ({
+              }> = rawPdfImages
+                ? rawPdfImages.map(
+                    (img: {
+                      id: string;
+                      src?: string;
+                      pageNumber?: number;
+                      description?: string;
+                      width?: number;
+                      height?: number;
+                    }) => ({
+                      id: img.id,
+                      src: img.src || '',
+                      pageNumber: img.pageNumber || 1,
+                      description: img.description,
+                      width: img.width,
+                      height: img.height,
+                    }),
+                  )
+                : parsedPdf.images.map((src: string, index: number) => ({
+                    id: `img_${index + 1}`,
+                    src,
+                    pageNumber: 1,
+                  }));
+
+              const prefixedImages = prefixPdfImages(input.id, rawImages, shouldPrefixImages);
+              const imageStorageIds = await storeImages(prefixedImages);
+              const parsedPdfImages: PdfImage[] = prefixedImages.map((img, index) => ({
                 id: img.id,
-                src: img.src || '',
-                pageNumber: img.pageNumber || 1,
+                src: '',
+                pageNumber: img.pageNumber,
                 description: img.description,
                 width: img.width,
                 height: img.height,
-              }),
-            )
-          : (parseResult.data.images as string[]).map((src: string, i: number) => ({
-              id: `img_${i + 1}`,
-              src,
-              pageNumber: 1,
-            }));
+                storageId: imageStorageIds[index],
+              }));
 
-        const imageStorageIds = await storeImages(images);
+              if (prefixedImages.length > MAX_VISION_IMAGES) {
+                warnings.push(
+                  `${input.title || stripPdfExtension(input.pdfFileName)}: ${t('generation.imageTruncated')
+                    .replace('{total}', String(prefixedImages.length))
+                    .replace('{max}', String(MAX_VISION_IMAGES))}`,
+                );
+              }
 
-        const pdfImages: PdfImage[] = images.map(
-          (
-            img: {
-              id: string;
-              src: string;
-              pageNumber: number;
-              description?: string;
-              width?: number;
-              height?: number;
-            },
-            i: number,
-          ) => ({
+              nextInput = {
+                ...input,
+                pdfStorageKey: undefined,
+                parsedPdfText,
+                parsedPdfImages,
+                imageStorageIds,
+                paperContext: buildPaperContextFromParsedPdf(
+                  parsedPdf,
+                  currentSession.requirements.language,
+                ),
+              };
+            }
+
+            parsedPaperInputs.push(nextInput);
+            if (nextInput.parsedPdfImages?.length) {
+              combinedPdfImages.push(...nextInput.parsedPdfImages);
+            }
+            if (nextInput.imageStorageIds?.length) {
+              combinedImageStorageIds.push(...nextInput.imageStorageIds);
+            }
+
+            const singleContext =
+              (nextInput.paperContext as SinglePaperContext | undefined) ||
+              buildFallbackPaperContext(nextInput.title, currentSession.requirements.language);
+            comparePapers.push({
+              input: {
+                id: nextInput.id,
+                title: nextInput.title || stripPdfExtension(nextInput.pdfFileName),
+              },
+              context: singleContext,
+            });
+          }
+
+          const paperContext: PaperContext | undefined =
+            comparePapers.length >= 2
+              ? buildComparePaperContext(
+                  comparePapers,
+                  currentSession.requirements.requirement,
+                  currentSession.requirements.language,
+                )
+              : comparePapers[0]?.context;
+
+          updatedSession = syncSessionResearchWorkspace({
+            ...currentSession,
+            paperInputs: parsedPaperInputs,
+            pdfText: buildCombinedPdfText(
+              parsedPaperInputs,
+              currentSession.requirements.language,
+            ),
+            pdfImages: combinedPdfImages,
+            imageStorageIds: combinedImageStorageIds,
+            researchWorkspace: normalizeResearchWorkspace({
+              language: currentSession.requirements.language,
+              mode: currentSession.requirements.mode,
+              requirement: currentSession.requirements.requirement,
+              toolPolicy: currentSession.requirements.toolPolicy,
+              workspace: currentSession.researchWorkspace,
+              paperInputs: parsedPaperInputs,
+              paperContext,
+              researchSources: currentSession.researchSources,
+              researchArtifacts: currentSession.researchArtifacts,
+            }),
+            pdfStorageKey: undefined,
+            pdfFileName:
+              parsedPaperInputs.length === 1
+                ? parsedPaperInputs[0].pdfFileName
+                : undefined,
+          });
+        } else {
+          const pdfBlob = await loadPdfBlob(currentSession.pdfStorageKey!);
+          if (!pdfBlob) {
+            throw new Error(t('generation.pdfLoadFailed'));
+          }
+
+          if (!(pdfBlob instanceof Blob) || pdfBlob.size === 0) {
+            log.error('Invalid PDF blob:', {
+              type: typeof pdfBlob,
+              size: pdfBlob instanceof Blob ? pdfBlob.size : 'N/A',
+            });
+            throw new Error(t('generation.pdfLoadFailed'));
+          }
+
+          const pdfFile = new File([pdfBlob], currentSession.pdfFileName || 'document.pdf', {
+            type: 'application/pdf',
+          });
+          const parseFormData = new FormData();
+          parseFormData.append('pdf', pdfFile);
+
+          if (currentSession.pdfProviderId) {
+            parseFormData.append('providerId', currentSession.pdfProviderId);
+          }
+          if (currentSession.pdfProviderConfig?.apiKey?.trim()) {
+            parseFormData.append('apiKey', currentSession.pdfProviderConfig.apiKey);
+          }
+          if (currentSession.pdfProviderConfig?.baseUrl?.trim()) {
+            parseFormData.append('baseUrl', currentSession.pdfProviderConfig.baseUrl);
+          }
+
+          const parseResponse = await fetch('/api/parse-pdf', {
+            method: 'POST',
+            body: parseFormData,
+            signal,
+          });
+
+          if (!parseResponse.ok) {
+            const errorData = await parseResponse.json();
+            throw new Error(errorData.error || t('generation.pdfParseFailed'));
+          }
+
+          const parseResult = await parseResponse.json();
+          if (!parseResult.success || !parseResult.data) {
+            throw new Error(t('generation.pdfParseFailed'));
+          }
+
+          const parsedPdf = parseResult.data as ParsedPdfContent;
+          let pdfText = parsedPdf.text;
+          if (pdfText.length > MAX_PDF_CONTENT_CHARS) {
+            pdfText = pdfText.substring(0, MAX_PDF_CONTENT_CHARS);
+            warnings.push(
+              t('generation.textTruncated').replace('{n}', String(MAX_PDF_CONTENT_CHARS)),
+            );
+          }
+
+          const rawPdfImages = parsedPdf.metadata?.pdfImages;
+          const images: Array<{
+            id: string;
+            src: string;
+            pageNumber: number;
+            description?: string;
+            width?: number;
+            height?: number;
+          }> = rawPdfImages
+            ? rawPdfImages.map(
+                (img: {
+                  id: string;
+                  src?: string;
+                  pageNumber?: number;
+                  description?: string;
+                  width?: number;
+                  height?: number;
+                }) => ({
+                  id: img.id,
+                  src: img.src || '',
+                  pageNumber: img.pageNumber || 1,
+                  description: img.description,
+                  width: img.width,
+                  height: img.height,
+                }),
+              )
+            : parsedPdf.images.map((src: string, i: number) => ({
+                id: `img_${i + 1}`,
+                src,
+                pageNumber: 1,
+              }));
+
+          const imageStorageIds = await storeImages(images);
+          const pdfImages: PdfImage[] = images.map((img, i) => ({
             id: img.id,
             src: '',
             pageNumber: img.pageNumber,
@@ -272,34 +722,44 @@ function GenerationPreviewContent() {
             width: img.width,
             height: img.height,
             storageId: imageStorageIds[i],
-          }),
-        );
+          }));
 
-        // Update session with parsed PDF data
-        const updatedSession = {
-          ...currentSession,
-          pdfText,
-          pdfImages,
-          imageStorageIds,
-          pdfStorageKey: undefined, // Clear so we don't re-parse
-        };
+          if (images.length > MAX_VISION_IMAGES) {
+            warnings.push(
+              t('generation.imageTruncated')
+                .replace('{total}', String(images.length))
+                .replace('{max}', String(MAX_VISION_IMAGES)),
+            );
+          }
+
+          const paperContext =
+            currentSession.requirements.mode === 'paper'
+              ? buildPaperContextFromParsedPdf(parsedPdf, currentSession.requirements.language)
+              : currentSession.paperContext;
+
+          updatedSession = syncSessionResearchWorkspace({
+            ...currentSession,
+            pdfText,
+            pdfImages,
+            imageStorageIds,
+            researchWorkspace: normalizeResearchWorkspace({
+              language: currentSession.requirements.language,
+              mode: currentSession.requirements.mode,
+              requirement: currentSession.requirements.requirement,
+              toolPolicy: currentSession.requirements.toolPolicy,
+              workspace: currentSession.researchWorkspace,
+              paperInputs: currentSession.paperInputs,
+              paperContext,
+              researchSources: currentSession.researchSources,
+              researchArtifacts: currentSession.researchArtifacts,
+            }),
+            pdfStorageKey: undefined,
+          });
+        }
+
         setSession(updatedSession);
         sessionStorage.setItem('generationSession', JSON.stringify(updatedSession));
 
-        // Truncation warnings
-        const warnings: string[] = [];
-        if ((parseResult.data.text as string).length > MAX_PDF_CONTENT_CHARS) {
-          warnings.push(
-            t('generation.textTruncated').replace('{n}', String(MAX_PDF_CONTENT_CHARS)),
-          );
-        }
-        if (images.length > MAX_VISION_IMAGES) {
-          warnings.push(
-            t('generation.imageTruncated')
-              .replace('{total}', String(images.length))
-              .replace('{max}', String(MAX_VISION_IMAGES)),
-          );
-        }
         if (warnings.length > 0) {
           setTruncationWarnings(warnings);
         }
@@ -309,9 +769,13 @@ function GenerationPreviewContent() {
         activeSteps = getActiveSteps(currentSession);
       }
 
-      // Step: Web Search (if enabled)
+      // Step: Web Search (non-paper modes)
       const webSearchStepIdx = activeSteps.findIndex((s) => s.id === 'web-search');
-      if (isWebSearchEnabled(currentSession.requirements) && webSearchStepIdx >= 0) {
+      if (
+        currentSession.requirements.mode !== 'paper' &&
+        isWebSearchEnabled(currentSession.requirements) &&
+        webSearchStepIdx >= 0
+      ) {
         setCurrentStepIndex(webSearchStepIdx);
         setWebSearchSources([]);
 
@@ -322,7 +786,7 @@ function GenerationPreviewContent() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            query: currentSession.requirements.requirement,
+            query: buildPaperSearchQuery(currentSession),
             apiKey: wsApiKey || undefined,
           }),
           signal,
@@ -334,21 +798,115 @@ function GenerationPreviewContent() {
         }
 
         const searchData = await res.json();
-        const sources = (searchData.sources || []).map((s: { title: string; url: string }) => ({
+        const sources = (
+          searchData.sources || []
+        ).map((s: { title: string; url: string; content?: string }) => ({
           title: s.title,
           url: s.url,
+          summary: s.content,
         }));
         setWebSearchSources(sources);
 
-        const updatedSessionWithSearch = {
+        const updatedSessionWithSearch = syncSessionResearchWorkspace({
           ...currentSession,
           researchContext: searchData.context || '',
           researchSources: sources,
-        };
+        });
         setSession(updatedSessionWithSearch);
         sessionStorage.setItem('generationSession', JSON.stringify(updatedSessionWithSearch));
         currentSession = updatedSessionWithSearch;
         activeSteps = getActiveSteps(currentSession);
+      }
+
+      if (currentSession.requirements.mode === 'paper' && !currentSession.paperContext) {
+        const updatedSessionWithPaperContext = syncSessionResearchWorkspace({
+          ...currentSession,
+          researchWorkspace: normalizeResearchWorkspace({
+            language: currentSession.requirements.language,
+            mode: currentSession.requirements.mode,
+            requirement: currentSession.requirements.requirement,
+            toolPolicy: currentSession.requirements.toolPolicy,
+            workspace: currentSession.researchWorkspace,
+            paperInputs: currentSession.paperInputs,
+            paperContext: buildFallbackPaperContext(
+              currentSession.requirements.requirement,
+              currentSession.requirements.language,
+            ),
+            researchSources: currentSession.researchSources,
+            researchArtifacts: currentSession.researchArtifacts,
+          }),
+        });
+        setSession(updatedSessionWithPaperContext);
+        sessionStorage.setItem(
+          'generationSession',
+          JSON.stringify(updatedSessionWithPaperContext),
+        );
+        currentSession = updatedSessionWithPaperContext;
+      }
+
+      if (currentSession.requirements.mode === 'paper' && currentSession.paperContext) {
+        const researchBootstrapStepIdx = activeSteps.findIndex(
+          (step) => step.id === 'research-bootstrap',
+        );
+        if (researchBootstrapStepIdx >= 0) {
+          setCurrentStepIndex(researchBootstrapStepIdx);
+        }
+        setStatusMessage(t('generation.researchBootstrapDesc'));
+        const canReuseBootstrap =
+          currentSession.researchWorkspace?.bootstrapSignature &&
+          currentSession.researchWorkspace?.bootstrapSignature ===
+            currentSession.researchWorkspace?.contextSignature &&
+          (currentSession.researchWorkspace?.bootstrapStatus === 'ready' ||
+            currentSession.researchWorkspace?.bootstrapStatus === 'needs_review');
+        if (!canReuseBootstrap) {
+          currentSession = syncSessionResearchWorkspace({
+            ...currentSession,
+            researchWorkspace: applyResearchWorkspacePatch({
+              language: currentSession.requirements.language,
+              workspace: currentSession.researchWorkspace,
+              patch: {
+                bootstrapStatus: 'running',
+                lastBootstrapError: undefined,
+              },
+            }),
+          });
+          setSession(currentSession);
+          sessionStorage.setItem('generationSession', JSON.stringify(currentSession));
+        }
+        try {
+          const updatedSessionWithBootstrap = await runPaperResearchBootstrap(
+            currentSession,
+            resolvedToolPolicy,
+            signal,
+          );
+          setWebSearchSources(updatedSessionWithBootstrap.researchSources || []);
+          setSession(updatedSessionWithBootstrap);
+          sessionStorage.setItem(
+            'generationSession',
+            JSON.stringify(updatedSessionWithBootstrap),
+          );
+          currentSession = updatedSessionWithBootstrap;
+          activeSteps = getActiveSteps(currentSession);
+        } catch (verifyError) {
+          log.warn('[GenerationPreview] Research bootstrap failed:', verifyError);
+          currentSession = syncSessionResearchWorkspace({
+            ...currentSession,
+            researchWorkspace: applyResearchWorkspacePatch({
+              language: currentSession.requirements.language,
+              workspace: currentSession.researchWorkspace,
+              patch: {
+                bootstrapStatus: 'failed',
+                lastBootstrapAt: Date.now(),
+                lastBootstrapError:
+                  verifyError instanceof Error
+                    ? verifyError.message
+                    : String(verifyError),
+              },
+            }),
+          });
+          setSession(currentSession);
+          sessionStorage.setItem('generationSession', JSON.stringify(currentSession));
+        }
       }
 
       // Load imageMapping early (needed for both outline and scene generation)
@@ -377,10 +935,27 @@ function GenerationPreviewContent() {
       const stageId = nanoid(10);
       const stage: Stage = {
         id: stageId,
-        name: extractTopicFromRequirement(currentSession.requirements.requirement),
+        name: resolveStageName(currentSession),
         description: '',
         language: currentSession.requirements.language || 'zh-CN',
         style: 'professional',
+        researchWorkspace: currentSession.researchWorkspace,
+        paperContext: currentSession.paperContext,
+        paperInputs: (currentSession.paperInputs || currentSession.requirements.paperInputs || []).map(
+          (input) => ({
+            id: input.id,
+            title: input.title,
+          }),
+        ),
+        researchSources: (currentSession.researchSources || []).map((source) => ({
+          title: source.title,
+          url: source.url,
+          summary: source.summary,
+        })),
+        researchArtifacts: currentSession.researchArtifacts,
+        generationMode: currentSession.requirements.mode,
+        toolPolicy: resolvedToolPolicy,
+        outlineSseDiagnostics: currentSession.outlineSseDiagnostics,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
@@ -490,6 +1065,7 @@ function GenerationPreviewContent() {
               pdfImages: currentSession.pdfImages,
               imageMapping,
               researchContext: currentSession.researchContext,
+              paperContext: currentSession.paperContext,
               agents,
             }),
             signal,
@@ -525,14 +1101,25 @@ function GenerationPreviewContent() {
                           collected.push(evt.data);
                           setStreamingOutlines([...collected]);
                         } else if (evt.type === 'retry') {
+                          persistOutlineDiagnostics(
+                            buildRetryDiagnostics(evt, collected.length),
+                          );
                           collected.length = 0;
                           setStreamingOutlines([]);
-                          setStatusMessage(t('generation.outlineRetrying'));
+                          setStatusMessage(
+                            `${formatOutlineFailureMessage(evt)} (${evt.attempt}/${evt.maxAttempts})`,
+                          );
                         } else if (evt.type === 'done') {
+                          persistOutlineDiagnostics(
+                            buildDoneDiagnostics(evt.diagnostics, evt.outlines?.length || collected.length),
+                          );
                           resolve(evt.outlines || collected);
                           return;
                         } else if (evt.type === 'error') {
-                          reject(new Error(evt.error));
+                          persistOutlineDiagnostics(
+                            buildErrorDiagnostics(evt, collected.length),
+                          );
+                          reject(new Error(formatOutlineFailureMessage(evt)));
                           return;
                         }
                       } catch (e) {
@@ -542,9 +1129,23 @@ function GenerationPreviewContent() {
                   }
                   if (done) {
                     if (collected.length > 0) {
+                      persistOutlineDiagnostics(
+                        buildDoneDiagnostics(undefined, collected.length),
+                      );
                       resolve(collected);
                     } else {
-                      reject(new Error(t('generation.outlineEmptyResponse')));
+                      const diagnostics: OutlineSseDiagnostics = {
+                        finalEventType: 'error',
+                        retryCount: 0,
+                        outlineCount: 0,
+                        attemptCount: 1,
+                        failureKind: 'empty_response',
+                        rawPreview: '',
+                        fallbackUsed: false,
+                        error: t('generation.outlineEmptyResponse'),
+                      };
+                      persistOutlineDiagnostics(diagnostics);
+                      reject(new Error(formatOutlineFailureMessage(diagnostics)));
                     }
                     return;
                   }
@@ -727,7 +1328,12 @@ function GenerationPreviewContent() {
       sessionStorage.setItem(
         'generationParams',
         JSON.stringify({
+          language: currentSession.requirements.language,
           pdfImages: currentSession.pdfImages,
+          researchWorkspace: currentSession.researchWorkspace,
+          paperInputs: currentSession.paperInputs,
+          paperContext: currentSession.paperContext,
+          researchArtifacts: currentSession.researchArtifacts,
           agents,
           userProfile,
           mode: currentSession.requirements.mode,
@@ -754,6 +1360,34 @@ function GenerationPreviewContent() {
       return trimmed;
     }
     return trimmed.substring(0, 500).trim() + '...';
+  };
+
+  const resolveStageName = (currentSession: GenerationSessionState): string => {
+    if (
+      currentSession.requirements.mode === 'paper' &&
+      currentSession.paperInputs &&
+      currentSession.paperInputs.length >= 2
+    ) {
+      const titles = currentSession.paperInputs
+        .map((input) => input.title || stripPdfExtension(input.pdfFileName))
+        .filter(Boolean);
+      if (currentSession.requirements.requirement.trim()) {
+        return extractTopicFromRequirement(currentSession.requirements.requirement);
+      }
+      if (titles.length > 0) {
+        return titles.join(' vs ');
+      }
+    }
+
+    if (
+      currentSession.requirements.mode === 'paper' &&
+      currentSession.pdfFileName &&
+      currentSession.pdfFileName.trim()
+    ) {
+      return stripPdfExtension(currentSession.pdfFileName);
+    }
+
+    return extractTopicFromRequirement(currentSession.requirements.requirement);
   };
 
   const goBackToHome = () => {

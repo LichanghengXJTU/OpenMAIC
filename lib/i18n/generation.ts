@@ -21,12 +21,20 @@ export const generationZhCN = {
     // Progress steps (used dynamically via activeStep)
     analyzingPdf: '解析 PDF 文档',
     analyzingPdfDesc: '正在提取文档结构和内容...',
+    analyzingPaper: '分析论文内容',
+    analyzingPaperDesc: '正在提取摘要、公式、图表和实验线索...',
     generatingOutlines: '生成课程大纲',
     generatingOutlinesDesc: '正在构建学习路径...',
+    mappingPaper: '建立论文地图',
+    mappingPaperDesc: '正在固定论文导读结构和关键场景...',
     generatingSlideContent: '生成页面内容',
     generatingSlideContentDesc: '正在创建幻灯片、测验和互动内容...',
+    buildingPaperScenes: '整理论文导读页面',
+    buildingPaperScenesDesc: '正在填充问题、方法、实验和局限内容...',
     generatingActions: '生成教学动作',
     generatingActionsDesc: '正在编排讲解、聚焦和互动流程...',
+    organizingPaperTeaching: '整理论文讲解流程',
+    organizingPaperTeachingDesc: '正在编排证据提示、讲解节奏和课堂动作...',
     generationComplete: '生成完成！',
     generationFailed: '生成失败',
     generatingCourse: '正在生成课程',
@@ -58,7 +66,12 @@ export const generationZhCN = {
     // Web Search
     webSearching: '网络搜索',
     webSearchingDesc: '正在搜索网络获取最新资料',
+    collectingBackground: '整理背景来源',
+    collectingBackgroundDesc: '正在为论文导读补充背景资料和对照来源',
     webSearchFailed: '网络搜索失败',
+    researchBootstrap: '研究编排预热',
+    researchBootstrapDesc: '正在按教师控制策略串行执行背景检索与断言核验...',
+    verifyingClaims: '正在核验关键断言与证据链...',
   },
 } as const;
 
@@ -85,12 +98,22 @@ export const generationEnUS = {
     // Progress steps (used dynamically via activeStep)
     analyzingPdf: 'Analyzing PDF Document',
     analyzingPdfDesc: 'Extracting document structure and content...',
+    analyzingPaper: 'Analyzing Paper Content',
+    analyzingPaperDesc: 'Extracting the abstract, formulas, figures, and experiment cues...',
     generatingOutlines: 'Drafting Course Outline',
     generatingOutlinesDesc: 'Structuring the learning path...',
+    mappingPaper: 'Mapping the Paper',
+    mappingPaperDesc: 'Locking in the paper walkthrough structure and key scenes...',
     generatingSlideContent: 'Generating Page Content',
     generatingSlideContentDesc: 'Creating slides, quizzes, and interactive content...',
+    buildingPaperScenes: 'Building Paper Walkthrough Scenes',
+    buildingPaperScenesDesc:
+      'Filling in the problem, method, experiments, and limitations content...',
     generatingActions: 'Generating Teaching Actions',
     generatingActionsDesc: 'Orchestrating narration, spotlights, and interactions...',
+    organizingPaperTeaching: 'Organizing Paper Teaching Flow',
+    organizingPaperTeachingDesc:
+      'Sequencing evidence cues, teaching rhythm, and classroom actions...',
     generationComplete: 'Generation complete!',
     generationFailed: 'Generation failed',
     generatingCourse: 'Generating course',
@@ -124,6 +147,13 @@ export const generationEnUS = {
     // Web Search
     webSearching: 'Web Search',
     webSearchingDesc: 'Searching the web for up-to-date information',
+    collectingBackground: 'Collecting Background Sources',
+    collectingBackgroundDesc:
+      'Gathering supporting background and comparison sources for the paper walkthrough',
     webSearchFailed: 'Web search failed',
+    researchBootstrap: 'Research Bootstrap',
+    researchBootstrapDesc:
+      'Running the teacher-controlled research bootstrap for background search and claim verification...',
+    verifyingClaims: 'Verifying key claims against the evidence chain...',
   },
 } as const;

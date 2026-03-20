@@ -6,6 +6,7 @@
 import { nanoid } from 'nanoid';
 import { MAX_PDF_CONTENT_CHARS, MAX_VISION_IMAGES } from '@/lib/constants/generation';
 import type {
+  PaperContext,
   UserRequirements,
   SceneOutline,
   PdfImage,
@@ -18,6 +19,11 @@ import { uniquifyMediaElementIds } from './scene-builder';
 import type { AICallFn, GenerationResult, GenerationCallbacks } from './pipeline-types';
 import { createLogger } from '@/lib/logger';
 import { buildTeacherControlPrompt, resolveToolPolicy } from './tool-policy';
+import {
+  formatPaperContextForPrompt,
+  normalizePaperModeOutlines,
+} from '@/lib/generation/paper-mode';
+import { formatEvidenceDisciplineContext } from '@/lib/generation/evidence-discipline';
 const log = createLogger('Generation');
 
 /**
@@ -37,6 +43,7 @@ export async function generateSceneOutlinesFromRequirements(
     videoGenerationEnabled?: boolean;
     researchContext?: string;
     teacherContext?: string;
+    paperContext?: PaperContext;
   },
 ): Promise<GenerationResult<SceneOutline[]>> {
   // Build available images description for the prompt
@@ -120,6 +127,22 @@ export async function generateSceneOutlinesFromRequirements(
     // Server-side generation populates this via options; client-side populates via formatTeacherPersonaForPrompt
     teacherContext: options?.teacherContext || '',
     controlContext: buildTeacherControlPrompt(requirements),
+    evidenceDisciplineContext:
+      requirements.mode === 'paper'
+        ? formatEvidenceDisciplineContext({
+            language: requirements.language,
+            paperContext: options?.paperContext,
+            evidenceDiscipline: resolvedToolPolicy.evidenceDiscipline,
+          })
+        : '',
+    paperContext:
+      requirements.mode === 'paper'
+        ? formatPaperContextForPrompt(
+            options?.paperContext,
+            requirements.requirement,
+            requirements.language,
+          )
+        : '',
   });
 
   if (!prompts) {
@@ -154,7 +177,17 @@ export async function generateSceneOutlinesFromRequirements(
     }));
 
     // Replace sequential gen_img_N/gen_vid_N with globally unique IDs
-    const result = uniquifyMediaElementIds(enriched);
+    const result = uniquifyMediaElementIds(
+      requirements.mode === 'paper'
+        ? normalizePaperModeOutlines(
+            enriched,
+            options?.paperContext,
+            requirements.requirement,
+            requirements.language,
+            resolvedToolPolicy.evidenceDiscipline,
+          )
+        : enriched,
+    );
 
     callbacks?.onProgress?.({
       currentStage: 1,

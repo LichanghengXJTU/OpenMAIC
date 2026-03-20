@@ -7,6 +7,7 @@
 # - generationBudgetLevel=low
 # - web search disabled unless you explicitly enable it for a later comparison run
 # - PDF provider=unpdf
+# - keep provider/model as openai:gpt-5-mini, but point baseUrl at a gateway that is reachable from this machine
 #
 # Example:
 #   DEFAULT_MODEL=openai:gpt-5-mini
@@ -14,7 +15,7 @@
 providers:
   openai:
     apiKey: sk-replace-me
-    baseUrl: https://api.openai.com/v1
+    baseUrl: https://your-openai-compatible-gateway.example/v1
     models:
       - gpt-5-mini
 

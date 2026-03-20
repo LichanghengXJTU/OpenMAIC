@@ -11,6 +11,7 @@ import { db } from './database';
 import { saveChatSessions, loadChatSessions, deleteChatSessions } from './chat-storage';
 import { clearPlaybackState } from './playback-storage';
 import { createLogger } from '@/lib/logger';
+import { normalizeStageResearchState } from '@/lib/research/workspace';
 
 const log = createLogger('StageStorage');
 
@@ -36,17 +37,26 @@ export interface StageListItem {
 export async function saveStageData(stageId: string, data: StageStoreData): Promise<void> {
   try {
     const now = Date.now();
+    const stage = normalizeStageResearchState(data.stage);
 
     // Save to stages table
     await db.stages.put({
       id: stageId,
-      name: data.stage.name || 'Untitled Stage',
-      description: data.stage.description,
-      createdAt: data.stage.createdAt || now,
+      name: stage.name || 'Untitled Stage',
+      description: stage.description,
+      createdAt: stage.createdAt || now,
       updatedAt: now,
-      language: data.stage.language,
-      style: data.stage.style,
+      language: stage.language,
+      style: stage.style,
       currentSceneId: data.currentSceneId || undefined,
+      researchWorkspace: stage.researchWorkspace,
+      paperContext: stage.paperContext,
+      paperInputs: stage.paperInputs,
+      researchSources: stage.researchSources,
+      researchArtifacts: stage.researchArtifacts,
+      generationMode: stage.generationMode,
+      toolPolicy: stage.toolPolicy,
+      outlineSseDiagnostics: stage.outlineSseDiagnostics,
     });
 
     // Delete old scenes first to avoid orphaned data
@@ -83,11 +93,12 @@ export async function saveStageData(stageId: string, data: StageStoreData): Prom
 export async function loadStageData(stageId: string): Promise<StageStoreData | null> {
   try {
     // Load stage
-    const stage = await db.stages.get(stageId);
-    if (!stage) {
+    const stageRecord = await db.stages.get(stageId);
+    if (!stageRecord) {
       log.info(`Stage not found: ${stageId}`);
       return null;
     }
+    const stage = normalizeStageResearchState(stageRecord);
 
     // Load scenes
     const scenes = await db.scenes.where('stageId').equals(stageId).sortBy('order');

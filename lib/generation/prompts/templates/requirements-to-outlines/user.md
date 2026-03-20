@@ -32,6 +32,9 @@ Please generate scene outlines based on the following course requirements.
 
 {{researchContext}}
 
+{{paperContext}}
+{{evidenceDisciplineContext}}
+
 {{teacherContext}}
 
 {{controlContext}}

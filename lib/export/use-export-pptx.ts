@@ -23,6 +23,7 @@ import { type AST, toAST } from '@/lib/export/html-parser';
 import { type SvgPoints, toPoints, getSvgPathRange } from '@/lib/export/svg-path-parser';
 import { svg2Base64 } from '@/lib/export/svg2base64';
 import { latexToOmml } from '@/lib/export/latex-to-omml';
+import { buildResearchNotesMarkdown } from '@/lib/export/research-notes';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('ExportPPTX');
@@ -1177,5 +1178,17 @@ export function useExportPPTX() {
     t,
   ]);
 
-  return { exporting, exportPPTX, exportResourcePack };
+  const exportResearchNotes = useCallback(() => {
+    withExportGuard(async () => {
+      const markdown = buildResearchNotesMarkdown(stage, scenes);
+      const fileName = stage?.name || 'research-notes';
+      const blob = new Blob([markdown], {
+        type: 'text/markdown;charset=utf-8',
+      });
+      saveAs(blob, `${fileName}.md`);
+      toast.success(t('export.exportSuccess'));
+    });
+  }, [withExportGuard, scenes, stage, t]);
+
+  return { exporting, exportPPTX, exportResourcePack, exportResearchNotes };
 }

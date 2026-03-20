@@ -30,7 +30,7 @@ import { AgentBar } from '@/components/agent/agent-bar';
 import { useTheme } from '@/lib/hooks/use-theme';
 import { nanoid } from 'nanoid';
 import { storePdfBlob } from '@/lib/utils/image-storage';
-import type { UserRequirements } from '@/lib/types/generation';
+import type { PaperInputState, UserRequirements } from '@/lib/types/generation';
 import { useSettingsStore } from '@/lib/store/settings';
 import { useUserProfileStore, AVATAR_OPTIONS } from '@/lib/store/user-profile';
 import {
@@ -48,6 +48,7 @@ import { useDraftCache } from '@/lib/hooks/use-draft-cache';
 import { SpeechButton } from '@/components/audio/speech-button';
 import { resolveToolPolicy } from '@/lib/generation/tool-policy';
 import { WEB_SEARCH_PROVIDERS } from '@/lib/web-search/constants';
+import { normalizeResearchWorkspace } from '@/lib/research/workspace';
 
 const log = createLogger('Home');
 
@@ -55,13 +56,13 @@ const LANGUAGE_STORAGE_KEY = 'generationLanguage';
 const RECENT_OPEN_STORAGE_KEY = 'recentClassroomsOpen';
 
 interface FormState {
-  pdfFile: File | null;
+  pdfFiles: File[];
   requirement: string;
   language: 'zh-CN' | 'en-US';
 }
 
 const initialFormState: FormState = {
-  pdfFile: null,
+  pdfFiles: [],
   requirement: '',
   language: 'zh-CN',
 };
@@ -261,6 +262,10 @@ function HomePage() {
         allowVideoGeneration: settings.videoGenerationEnabled,
         allowTTS: settings.ttsEnabled,
         budgetLevel: settings.generationBudgetLevel,
+        allowAcademicSearch: settings.generationAcademicSearchEnabled,
+        allowRepoRead: settings.generationRepoReadEnabled,
+        allowDerivationCheck: settings.generationDerivationCheckEnabled,
+        evidenceDiscipline: settings.generationEvidenceDiscipline,
       });
       const requirements: UserRequirements = {
         requirement: form.requirement,
@@ -276,11 +281,19 @@ function HomePage() {
       let pdfFileName: string | undefined;
       let pdfProviderId: string | undefined;
       let pdfProviderConfig: { apiKey?: string; baseUrl?: string } | undefined;
+      let paperInputs: Array<{
+        id: string;
+        title: string;
+        pdfStorageKey?: string;
+        pdfFileName?: string;
+        pdfProviderId?: string;
+        pdfProviderConfig?: { apiKey?: string; baseUrl?: string };
+      }> | undefined;
 
-      if (form.pdfFile) {
-        pdfStorageKey = await storePdfBlob(form.pdfFile);
-        pdfFileName = form.pdfFile.name;
+      const selectedPdfFiles =
+        settings.generationMode === 'paper' ? form.pdfFiles : form.pdfFiles.slice(0, 1);
 
+      if (selectedPdfFiles.length > 0) {
         pdfProviderId = settings.pdfProviderId;
         const providerCfg = settings.pdfProvidersConfig?.[settings.pdfProviderId];
         if (providerCfg) {
@@ -290,6 +303,46 @@ function HomePage() {
           };
         }
       }
+
+      if (settings.generationMode === 'paper' && selectedPdfFiles.length > 0) {
+        paperInputs = await Promise.all(
+          selectedPdfFiles.map(async (file, index) => {
+            const storageKey = await storePdfBlob(file);
+            return {
+              id: `paper_${index + 1}`,
+              title: file.name.replace(/\.pdf$/i, '').trim() || `Paper ${index + 1}`,
+              pdfStorageKey: storageKey,
+              pdfFileName: file.name,
+              pdfProviderId,
+              pdfProviderConfig,
+            };
+          }),
+        );
+
+        if (paperInputs.length === 1) {
+          pdfStorageKey = paperInputs[0].pdfStorageKey;
+          pdfFileName = paperInputs[0].pdfFileName;
+        }
+      } else if (selectedPdfFiles[0]) {
+        pdfStorageKey = await storePdfBlob(selectedPdfFiles[0]);
+        pdfFileName = selectedPdfFiles[0].name;
+      }
+
+      if (paperInputs?.length) {
+        requirements.paperInputs = paperInputs.map((input) => ({
+          id: input.id,
+          title: input.title,
+        }));
+      }
+
+      const researchWorkspace = normalizeResearchWorkspace({
+        language: requirements.language,
+        mode: requirements.mode,
+        requirement: requirements.requirement,
+        toolPolicy: requirements.toolPolicy,
+        paperInputs: paperInputs as PaperInputState[] | undefined,
+        researchArtifacts: [],
+      });
 
       const sessionState = {
         sessionId: nanoid(),
@@ -301,6 +354,11 @@ function HomePage() {
         pdfFileName,
         pdfProviderId,
         pdfProviderConfig,
+        researchWorkspace,
+        paperInputs: researchWorkspace.paperInputs,
+        researchArtifacts: researchWorkspace.researchArtifacts,
+        researchSources: researchWorkspace.researchSources,
+        paperContext: researchWorkspace.paperContext,
         sceneOutlines: null,
         currentStep: 'generating' as const,
       };
@@ -566,8 +624,8 @@ function HomePage() {
                     setSettingsSection(section);
                     setSettingsOpen(true);
                   }}
-                  pdfFile={form.pdfFile}
-                  onPdfFileChange={(f) => updateForm('pdfFile', f)}
+                  pdfFiles={form.pdfFiles}
+                  onPdfFilesChange={(files) => updateForm('pdfFiles', files)}
                   onPdfError={setError}
                 />
               </div>

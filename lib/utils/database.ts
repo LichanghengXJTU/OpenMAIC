@@ -8,7 +8,17 @@ import type {
   ToolCallRecord,
   ToolCallRequest,
 } from '@/lib/types/chat';
-import type { SceneOutline } from '@/lib/types/generation';
+import type {
+  GenerationMode,
+  OutlineSseDiagnostics,
+  PaperContext,
+  PaperInputReference,
+  ResearchArtifact,
+  ResearchSourceSummary,
+  ResearchWorkspace,
+  SceneOutline,
+  ToolPolicy,
+} from '@/lib/types/generation';
 import type { UIMessage } from 'ai';
 import { createLogger } from '@/lib/logger';
 
@@ -47,6 +57,14 @@ export interface StageRecord {
   language?: string;
   style?: string;
   currentSceneId?: string;
+  researchWorkspace?: ResearchWorkspace;
+  paperContext?: PaperContext;
+  paperInputs?: PaperInputReference[];
+  researchSources?: ResearchSourceSummary[];
+  researchArtifacts?: ResearchArtifact[];
+  generationMode?: GenerationMode;
+  toolPolicy?: ToolPolicy;
+  outlineSseDiagnostics?: OutlineSseDiagnostics;
 }
 
 /**

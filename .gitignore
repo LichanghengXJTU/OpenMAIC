@@ -57,4 +57,12 @@ next-env.d.ts
 
 # generated data
 /data
+!/data/
+/data/*
+!/data/baseline/
+/data/baseline/*
+!/data/baseline/automation/
+/data/baseline/automation/*
+!/data/baseline/automation/run-samples.mjs
+!/data/baseline/automation/diagnose-topic-01.mjs
 /logs

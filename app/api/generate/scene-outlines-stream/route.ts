@@ -12,7 +12,7 @@
  */
 
 import { NextRequest } from 'next/server';
-import { streamLLM } from '@/lib/ai/llm';
+import { callLLM, streamLLM } from '@/lib/ai/llm';
 import { buildPrompt, PROMPT_IDS } from '@/lib/generation/prompts';
 import {
   formatImageDescription,
@@ -25,6 +25,8 @@ import type { AgentInfo } from '@/lib/generation/generation-pipeline';
 import { MAX_PDF_CONTENT_CHARS, MAX_VISION_IMAGES } from '@/lib/constants/generation';
 import { nanoid } from 'nanoid';
 import type {
+  EvidenceDiscipline,
+  PaperContext,
   UserRequirements,
   PdfImage,
   SceneOutline,
@@ -34,67 +36,43 @@ import { apiError } from '@/lib/server/api-response';
 import { createLogger } from '@/lib/logger';
 import { resolveModelFromHeaders } from '@/lib/server/resolve-model';
 import { buildTeacherControlPrompt, resolveToolPolicy } from '@/lib/generation/tool-policy';
+import {
+  formatPaperContextForPrompt,
+  normalizePaperModeOutlines,
+} from '@/lib/generation/paper-mode';
+import { formatEvidenceDisciplineContext } from '@/lib/generation/evidence-discipline';
+import {
+  buildOutlineSseDiagnostics,
+  classifyOutlineFailure,
+  extractNewOutlines,
+  parseOutlineArrayFromText,
+  type OutlineDoneEventPayload,
+  type OutlineErrorEventPayload,
+  type OutlineRetryEventPayload,
+  type OutlineFailureKind,
+} from '@/lib/generation/outline-diagnostics';
 const log = createLogger('Outlines Stream');
 
 export const maxDuration = 300;
 
-/**
- * Incremental JSON array parser.
- * Extracts complete top-level objects from a partially-streamed JSON array.
- * Returns newly found objects (skipping `alreadyParsed` count).
- */
-function extractNewOutlines(buffer: string, alreadyParsed: number): SceneOutline[] {
-  const results: SceneOutline[] = [];
-
-  // Find the start of the JSON array (skip any markdown fencing)
-  const stripped = buffer.replace(/^[\s\S]*?(?=\[)/, '');
-  const arrayStart = stripped.indexOf('[');
-  if (arrayStart === -1) return results;
-
-  let depth = 0;
-  let objectStart = -1;
-  let inString = false;
-  let escaped = false;
-  let objectCount = 0;
-
-  for (let i = arrayStart + 1; i < stripped.length; i++) {
-    const char = stripped[i];
-
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (char === '\\' && inString) {
-      escaped = true;
-      continue;
-    }
-    if (char === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (inString) continue;
-
-    if (char === '{') {
-      if (depth === 0) objectStart = i;
-      depth++;
-    } else if (char === '}') {
-      depth--;
-      if (depth === 0 && objectStart >= 0) {
-        objectCount++;
-        if (objectCount > alreadyParsed) {
-          try {
-            const obj = JSON.parse(stripped.substring(objectStart, i + 1));
-            results.push(obj);
-          } catch {
-            // Incomplete or invalid JSON — skip
-          }
-        }
-        objectStart = -1;
-      }
-    }
-  }
-
-  return results;
+function finalizeOutlines(
+  parsedOutlines: SceneOutline[],
+  requirements: UserRequirements,
+  evidenceDiscipline: EvidenceDiscipline | undefined,
+  paperContext?: PaperContext,
+): SceneOutline[] {
+  const uniquifiedOutlines = uniquifyMediaElementIds(parsedOutlines);
+  return requirements.mode === 'paper'
+    ? uniquifyMediaElementIds(
+        normalizePaperModeOutlines(
+          uniquifiedOutlines,
+          paperContext,
+          requirements.requirement,
+          requirements.language,
+          evidenceDiscipline,
+        ),
+      )
+    : uniquifiedOutlines;
 }
 
 export async function POST(req: NextRequest) {
@@ -108,12 +86,21 @@ export async function POST(req: NextRequest) {
       return apiError('MISSING_REQUIRED_FIELD', 400, 'Requirements are required');
     }
 
-    const { requirements, pdfText, pdfImages, imageMapping, researchContext, agents } = body as {
+    const {
+      requirements,
+      pdfText,
+      pdfImages,
+      imageMapping,
+      researchContext,
+      paperContext,
+      agents,
+    } = body as {
       requirements: UserRequirements;
       pdfText?: string;
       pdfImages?: PdfImage[];
       imageMapping?: ImageMapping;
       researchContext?: string;
+      paperContext?: PaperContext;
       agents?: AgentInfo[];
     };
 
@@ -193,6 +180,22 @@ export async function POST(req: NextRequest) {
       mediaGenerationPolicy,
       teacherContext,
       controlContext: buildTeacherControlPrompt(requirements),
+      evidenceDisciplineContext:
+        requirements.mode === 'paper'
+          ? formatEvidenceDisciplineContext({
+              language: requirements.language,
+              paperContext,
+              evidenceDiscipline: resolvedToolPolicy.evidenceDiscipline,
+            })
+          : '',
+      paperContext:
+        requirements.mode === 'paper'
+          ? formatPaperContextForPrompt(
+              paperContext,
+              requirements.requirement,
+              requirements.language,
+            )
+          : '',
     });
 
     if (!prompts) {
@@ -252,13 +255,23 @@ export async function POST(req: NextRequest) {
               };
 
           let parsedOutlines: SceneOutline[] = [];
-          let lastError: string | undefined;
+          let lastError = 'Failed to generate outlines';
+          let lastFailureKind: OutlineFailureKind = 'stream_error';
+          let lastRawPreview = '';
+          let fallbackUsed = false;
+          const maxAttempts = MAX_STREAM_RETRIES + 1;
+          let attemptCount = 0;
+          const emitSse = (
+            payload: OutlineRetryEventPayload | OutlineErrorEventPayload | OutlineDoneEventPayload,
+          ) => {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          };
 
-          for (let attempt = 1; attempt <= MAX_STREAM_RETRIES + 1; attempt++) {
+          for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            attemptCount = attempt;
+            let fullText = '';
             try {
               const result = streamLLM(streamParams, 'scene-outlines-stream');
-
-              let fullText = '';
               parsedOutlines = [];
 
               for await (const chunk of result.textStream) {
@@ -287,68 +300,168 @@ export async function POST(req: NextRequest) {
               // Validate: got outlines?
               if (parsedOutlines.length > 0) break;
 
-              // Empty result — retry if we have attempts left
-              lastError = fullText.trim()
-                ? 'LLM response could not be parsed into outlines'
-                : 'LLM returned empty response';
+              const failure = classifyOutlineFailure({
+                rawText: fullText,
+                requestAborted: req.signal.aborted,
+              });
+              lastError = failure.error;
+              lastFailureKind = failure.failureKind;
+              lastRawPreview = failure.rawPreview;
 
-              if (attempt <= MAX_STREAM_RETRIES) {
+              if (attempt < maxAttempts) {
                 log.warn(
-                  `Empty outlines (attempt ${attempt}/${MAX_STREAM_RETRIES + 1}), retrying...`,
+                  `Outline generation retry (${attempt}/${maxAttempts}) after ${failure.failureKind}`,
                 );
-                // Notify client a retry is happening
-                const retryEvent = JSON.stringify({
+                emitSse({
                   type: 'retry',
                   attempt,
-                  maxAttempts: MAX_STREAM_RETRIES + 1,
+                  maxAttempts,
+                  failureKind: failure.failureKind,
+                  model: modelString,
+                  rawPreview: failure.rawPreview,
+                  fallbackUsed: false,
+                  error: failure.error,
                 });
-                controller.enqueue(encoder.encode(`data: ${retryEvent}\n\n`));
+                continue;
               }
             } catch (error) {
-              lastError = error instanceof Error ? error.message : String(error);
+              const failure = classifyOutlineFailure({
+                rawText: fullText,
+                error,
+                requestAborted:
+                  req.signal.aborted ||
+                  (error instanceof Error && error.name === 'AbortError'),
+              });
+              lastError = failure.error;
+              lastFailureKind = failure.failureKind;
+              lastRawPreview = failure.rawPreview;
 
-              if (attempt <= MAX_STREAM_RETRIES) {
+              if (attempt < maxAttempts) {
                 log.warn(
-                  `Stream error (attempt ${attempt}/${MAX_STREAM_RETRIES + 1}), retrying...`,
+                  `Outline stream retry (${attempt}/${maxAttempts}) after ${failure.failureKind}`,
                   error,
                 );
-                const retryEvent = JSON.stringify({
+                emitSse({
                   type: 'retry',
                   attempt,
-                  maxAttempts: MAX_STREAM_RETRIES + 1,
+                  maxAttempts,
+                  failureKind: failure.failureKind,
+                  model: modelString,
+                  rawPreview: failure.rawPreview,
+                  fallbackUsed: false,
+                  error: failure.error,
                 });
-                controller.enqueue(encoder.encode(`data: ${retryEvent}\n\n`));
                 continue;
               }
             }
           }
 
+          if (parsedOutlines.length === 0 && lastFailureKind !== 'client_abort') {
+            try {
+              const fallbackResult = await callLLM(
+                {
+                  model: languageModel,
+                  system: prompts.system,
+                  ...(visionImages?.length
+                    ? {
+                        messages: [
+                          {
+                            role: 'user' as const,
+                            content: buildVisionUserContent(prompts.user, visionImages),
+                          },
+                        ],
+                      }
+                    : { prompt: prompts.user }),
+                  maxOutputTokens: modelInfo?.outputWindow,
+                },
+                'scene-outlines-fallback',
+              );
+
+              const fallbackParsed = parseOutlineArrayFromText(fallbackResult.text);
+              if (fallbackParsed && fallbackParsed.length > 0) {
+                fallbackUsed = true;
+                parsedOutlines = fallbackParsed.map((outline, index) => ({
+                  ...outline,
+                  id: outline.id || nanoid(),
+                  order: index + 1,
+                }));
+              } else {
+                const failure = classifyOutlineFailure({
+                  rawText: fallbackResult.text,
+                });
+                lastError = failure.error;
+                lastFailureKind = failure.failureKind;
+                lastRawPreview = failure.rawPreview;
+              }
+            } catch (fallbackError) {
+              const failure = classifyOutlineFailure({
+                error: fallbackError,
+                requestAborted:
+                  req.signal.aborted ||
+                  (fallbackError instanceof Error && fallbackError.name === 'AbortError'),
+              });
+              lastError = failure.error;
+              lastFailureKind = failure.failureKind;
+              lastRawPreview = failure.rawPreview;
+            }
+          }
+
           if (parsedOutlines.length > 0) {
-            // Replace sequential gen_img_N/gen_vid_N with globally unique IDs
-            const uniquifiedOutlines = uniquifyMediaElementIds(parsedOutlines);
-            // Send done event with all outlines
-            const doneEvent = JSON.stringify({
-              type: 'done',
-              outlines: uniquifiedOutlines,
-            });
-            controller.enqueue(encoder.encode(`data: ${doneEvent}\n\n`));
-          } else {
-            // All retries exhausted, no outlines produced
-            log.error(
-              `Outline generation failed after ${MAX_STREAM_RETRIES + 1} attempts: ${lastError}`,
+            const finalOutlines = finalizeOutlines(
+              parsedOutlines,
+              requirements,
+              resolvedToolPolicy.evidenceDiscipline,
+              paperContext,
             );
-            const errorEvent = JSON.stringify({
+            emitSse({
+              type: 'done',
+              outlines: finalOutlines,
+              diagnostics: buildOutlineSseDiagnostics({
+                finalEventType: 'done',
+                attemptCount,
+                retryCount: Math.max(attemptCount - 1, 0),
+                outlineCount: finalOutlines.length,
+                failureKind: fallbackUsed ? lastFailureKind : undefined,
+                model: modelString,
+                rawPreview: fallbackUsed ? lastRawPreview : '',
+                fallbackUsed,
+              }),
+            });
+          } else {
+            log.error(
+              `Outline generation failed after ${maxAttempts} attempts: ${lastError}`,
+            );
+            emitSse({
               type: 'error',
+              attempt: maxAttempts,
+              maxAttempts,
+              failureKind: lastFailureKind,
+              model: modelString,
+              rawPreview: lastRawPreview,
+              fallbackUsed,
               error: lastError || 'Failed to generate outlines',
             });
-            controller.enqueue(encoder.encode(`data: ${errorEvent}\n\n`));
           }
         } catch (error) {
-          const errorEvent = JSON.stringify({
-            type: 'error',
-            error: error instanceof Error ? error.message : String(error),
+          const failure = classifyOutlineFailure({
+            error,
+            requestAborted:
+              req.signal.aborted || (error instanceof Error && error.name === 'AbortError'),
           });
-          controller.enqueue(encoder.encode(`data: ${errorEvent}\n\n`));
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                type: 'error',
+                attempt: 1,
+                maxAttempts: 1,
+                failureKind: failure.failureKind,
+                model: modelString,
+                rawPreview: failure.rawPreview,
+                fallbackUsed: false,
+                error: failure.error,
+              } satisfies OutlineErrorEventPayload)}\n\n`,
+            ),
+          );
         } finally {
           stopHeartbeat();
           controller.close();

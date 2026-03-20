@@ -2,6 +2,19 @@
 import type { Slide } from '@/lib/types/slides';
 import type { Action } from '@/lib/types/action';
 import type { PBLProjectConfig } from '@/lib/pbl/types';
+import type {
+  SceneEvidenceSummary,
+  GenerationMode,
+  OutlineSseDiagnostics,
+  PaperContext,
+  PaperEvidenceRef,
+  PaperInputReference,
+  PaperSection,
+  ResearchArtifact,
+  ResearchSourceSummary,
+  ResearchWorkspace,
+  ToolPolicy,
+} from '@/lib/types/generation';
 
 export type SceneType = 'slide' | 'quiz' | 'interactive' | 'pbl';
 
@@ -18,9 +31,18 @@ export interface Stage {
   description?: string;
   createdAt: number;
   updatedAt: number;
+  currentSceneId?: string | null;
   // Stage metadata
   language?: string;
   style?: string;
+  researchWorkspace?: ResearchWorkspace;
+  paperContext?: PaperContext;
+  paperInputs?: PaperInputReference[];
+  researchSources?: ResearchSourceSummary[];
+  researchArtifacts?: ResearchArtifact[];
+  generationMode?: GenerationMode;
+  toolPolicy?: ToolPolicy;
+  outlineSseDiagnostics?: OutlineSseDiagnostics;
   // Whiteboard data
   whiteboard?: Whiteboard[];
 }
@@ -52,6 +74,9 @@ export interface Scene {
   };
 
   // Metadata
+  paperSection?: PaperSection;
+  evidenceRefs?: PaperEvidenceRef[];
+  evidenceSummary?: SceneEvidenceSummary;
   createdAt?: number;
   updatedAt?: number;
 }

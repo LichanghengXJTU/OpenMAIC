@@ -5,6 +5,15 @@ Commit: {{COMMIT_SHA}}
 Provider: {{PROVIDER}}
 Model: {{MODEL}}
 
+## Preflight
+
+- Status:
+- Summary:
+- Failure category:
+- Artifact path:
+
+Current truth source: latest `preflight.json` + latest failed sample `result.json`
+
 ## Summary
 
 - Blocking issues:
@@ -17,4 +26,5 @@ Model: {{MODEL}}
 - Symptom:
 - Likely cause:
 - Artifact path:
+- Outline SSE diagnostics:
 - Follow-up:

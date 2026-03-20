@@ -28,9 +28,426 @@ export interface PdfImage {
  */
 export type ImageMapping = Record<string, string>;
 
+export interface PaperInputReference {
+  id: string;
+  title: string;
+}
+
+export interface PaperInputState extends PaperInputReference {
+  pdfStorageKey?: string;
+  pdfFileName?: string;
+  pdfProviderId?: string;
+  pdfProviderConfig?: { apiKey?: string; baseUrl?: string };
+  parsedPdfText?: string;
+  parsedPdfImages?: PdfImage[];
+  imageStorageIds?: string[];
+  paperContext?: SinglePaperContext;
+}
+
 export type GenerationMode = 'lesson' | 'paper' | 'explore';
 
 export type ToolPolicyBudgetLevel = 'low' | 'medium' | 'high';
+export type EvidenceDiscipline = 'display' | 'guard';
+
+export type PaperSection =
+  | 'overview'
+  | 'problem'
+  | 'method'
+  | 'formula_or_reasoning'
+  | 'experiment'
+  | 'limitations'
+  | 'quiz';
+
+export type ClaimVerificationStatus = 'verified' | 'needs_review' | 'not_found';
+export type SceneEvidenceStatus = 'supported' | 'guarded' | 'missing_support';
+
+export type ClaimVerificationMode = 'local' | 'local+web';
+
+export interface PaperEvidenceRef {
+  id: string;
+  kind: 'formula' | 'figure' | 'table' | 'search' | 'claim-gap';
+  title: string;
+  summary: string;
+  page?: number;
+  url?: string;
+  sceneSection?: PaperSection;
+  paperInputId?: string;
+  paperTitle?: string;
+}
+
+export interface ClaimVerificationSource {
+  kind: 'paper' | 'search';
+  title: string;
+  summary: string;
+  page?: number;
+  url?: string;
+  evidenceRefId?: string;
+  paperInputId?: string;
+  paperTitle?: string;
+}
+
+export interface PaperClaimCandidate {
+  id: string;
+  claim: string;
+  sceneSection: PaperSection;
+}
+
+export interface PaperClaimVerification {
+  id: string;
+  claim: string;
+  sceneSection: PaperSection;
+  status: ClaimVerificationStatus;
+  rationale: string;
+  evidenceRefIds: string[];
+  sources: ClaimVerificationSource[];
+  paperInputIds?: string[];
+  targetEvidenceRefIds?: string[];
+  selectedSourceIndices?: number[];
+  selectionLabel?: string;
+  mode: ClaimVerificationMode;
+  updatedAt: number;
+}
+
+export interface SceneEvidenceSummary {
+  status: SceneEvidenceStatus;
+  verifiedClaimIds: string[];
+  reviewClaimIds: string[];
+  missingClaimIds: string[];
+  note: string;
+}
+
+export interface ResearchSourceSummary {
+  title: string;
+  url: string;
+  summary?: string;
+}
+
+export interface ResearchTaskSelection {
+  paperInputId?: string | null;
+  evidenceRefIds?: string[];
+  selectionLabel?: string;
+}
+
+export type ResearchTaskKind =
+  | 'claim_verify'
+  | 'academic_search'
+  | 'derivation_check'
+  | 'repo_read';
+
+export type ResearchArtifactStatus = 'ready' | 'needs_review' | 'gated' | 'unavailable' | 'empty';
+
+export type DerivationCheckStatus = 'supported' | 'needs_review' | 'evidence_gap';
+export type ResearchBootstrapStatus =
+  | 'idle'
+  | 'running'
+  | 'ready'
+  | 'needs_review'
+  | 'failed'
+  | 'stale';
+export type ResearchWorkflowTrigger =
+  | 'auto_bootstrap'
+  | 'manual_deepen'
+  | 'manual_repo_scan';
+export type OutlineFailureKind =
+  | 'empty_response'
+  | 'unparseable_response'
+  | 'stream_error'
+  | 'client_abort';
+
+export type ResearchRepoFocus = 'entrypoints' | 'training' | 'inference' | 'configs';
+
+export interface OutlineSseDiagnostics {
+  finalEventType: 'none' | 'retry' | 'outline' | 'done' | 'error';
+  retryCount: number;
+  outlineCount: number;
+  attemptCount: number;
+  failureKind?: OutlineFailureKind;
+  rawPreview: string;
+  fallbackUsed: boolean;
+  error?: string;
+  model?: string;
+}
+
+export interface ResearchRepoTarget {
+  kind: 'workspace';
+  path: string;
+  focus?: ResearchRepoFocus[];
+  subpath?: string;
+}
+
+export interface ClaimVerificationArtifactItem extends PaperClaimVerification {
+  itemType: 'claim';
+}
+
+export interface AcademicSearchArtifactItem extends ResearchSourceSummary {
+  itemType: 'source';
+  id: string;
+}
+
+export interface DerivationSymbol {
+  name: string;
+  meaning: string;
+}
+
+export interface DerivationStep {
+  index: number;
+  what: string;
+  why: string;
+}
+
+export interface DerivationSuspiciousJump {
+  label: string;
+  detail: string;
+}
+
+export interface DerivationCheckArtifactItem {
+  itemType: 'formula_check';
+  id: string;
+  title: string;
+  formulaDescription: string;
+  formulaLatex?: string;
+  page?: number;
+  sceneSection?: PaperSection;
+  status: DerivationCheckStatus;
+  rationale: string;
+  evidenceRefIds: string[];
+  symbols: DerivationSymbol[];
+  steps: DerivationStep[];
+  suspiciousJumps: DerivationSuspiciousJump[];
+  relatedSources: ClaimVerificationSource[];
+}
+
+export interface RepoReadArtifactItem {
+  itemType: 'repo_target';
+  id: string;
+  title: string;
+  summary: string;
+  path?: string;
+  status: 'gated' | 'unavailable';
+}
+
+export interface RepoOverviewArtifactItem {
+  itemType: 'repo_overview';
+  id: string;
+  title: string;
+  summary: string;
+  path: string;
+  focus: ResearchRepoFocus[];
+  tree: string[];
+}
+
+export interface RepoEntryArtifactItem {
+  itemType: 'repo_entry';
+  id: string;
+  title: string;
+  summary: string;
+  path: string;
+  reason: string;
+}
+
+export interface RepoModuleArtifactItem {
+  itemType: 'repo_module';
+  id: string;
+  title: string;
+  summary: string;
+  path: string;
+  reason: string;
+  relatedEntryPaths?: string[];
+}
+
+export type ResearchArtifactItem =
+  | ClaimVerificationArtifactItem
+  | AcademicSearchArtifactItem
+  | DerivationCheckArtifactItem
+  | RepoReadArtifactItem
+  | RepoOverviewArtifactItem
+  | RepoEntryArtifactItem
+  | RepoModuleArtifactItem;
+
+export interface ResearchArtifact {
+  id: string;
+  kind: ResearchTaskKind;
+  title: string;
+  summary: string;
+  status: ResearchArtifactStatus;
+  items: ResearchArtifactItem[];
+  sources: ResearchSourceSummary[];
+  warnings: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ResearchWorkspace {
+  paperInputs?: PaperInputState[];
+  paperContext?: PaperContext;
+  researchSources?: ResearchSourceSummary[];
+  researchArtifacts?: ResearchArtifact[];
+  claimCandidates?: PaperClaimCandidate[];
+  repoTarget?: ResearchRepoTarget;
+  selectedPaperId?: string | null;
+  selectedEvidenceRefIds?: string[];
+  contextSignature?: string;
+  bootstrapStatus?: ResearchBootstrapStatus;
+  bootstrapSignature?: string;
+  lastBootstrapAt?: number;
+  lastBootstrapError?: string;
+  workflow?: ResearchWorkflowState;
+}
+
+export type ResearchWorkspacePatch = Partial<ResearchWorkspace>;
+
+export type ResearchPlanIntent = 'paper_bootstrap' | 'deepen_selection' | 'repo_scan';
+
+export type ResearchWorkflowStepStatus =
+  | 'pending'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+  | 'gated';
+
+export interface ResearchWorkflowPlanStep {
+  id: string;
+  task: ResearchTaskKind;
+  optional?: boolean;
+  selectionLabel?: string;
+}
+
+export interface ResearchWorkflowPlan {
+  intent: ResearchPlanIntent;
+  trigger: ResearchWorkflowTrigger;
+  mode?: GenerationMode;
+  signature: string;
+  selectionLabel?: string;
+  query?: string;
+  steps: ResearchWorkflowPlanStep[];
+  createdAt: number;
+}
+
+export interface ResearchWorkflowRun {
+  planSignature: string;
+  intent: ResearchPlanIntent;
+  trigger: ResearchWorkflowTrigger;
+  stepId: string;
+  task: ResearchTaskKind;
+  status: ResearchWorkflowStepStatus;
+  selectionLabel?: string;
+  artifactStatus?: ResearchArtifactStatus;
+  summary?: string;
+  error?: string;
+  warnings?: string[];
+  startedAt: number;
+  completedAt: number;
+}
+
+export interface ResearchWorkflowState {
+  currentPlan?: ResearchWorkflowPlan;
+  recentRuns?: ResearchWorkflowRun[];
+  lastCompletedSignature?: string;
+  lastCompletedAt?: number;
+}
+
+export interface ResearchTaskMeta {
+  task: ResearchTaskKind;
+  updatedAt: number;
+  selectionLabel?: string;
+  claimCount?: number;
+  usedWebSourcesCount?: number;
+  researchContext?: string;
+}
+
+export interface PaperSourceSnapshot {
+  textExcerpt: string;
+  layout: Array<{
+    page: number;
+    type: 'title' | 'text' | 'image' | 'table' | 'formula';
+    content: string;
+  }>;
+  tables: Array<{
+    page: number;
+    caption?: string;
+    summary: string;
+  }>;
+  formulas: Array<{
+    page: number;
+    latex: string;
+  }>;
+}
+
+export interface BasePaperContext {
+  kind: 'single' | 'compare';
+  paperSummary: string;
+  contributions: string[];
+  methodFlow: string[];
+  keyFormulas: Array<{
+    latex?: string;
+    description: string;
+    page?: number;
+  }>;
+  tablesAndFigures: Array<{
+    kind: 'table' | 'figure';
+    label?: string;
+    summary: string;
+    page?: number;
+  }>;
+  experimentSetup: string[];
+  limitations: string[];
+  discussionPrompts: string[];
+  readingChecklist: string[];
+  evidenceRefs: PaperEvidenceRef[];
+  claimVerifications: PaperClaimVerification[];
+}
+
+export interface SinglePaperContext extends BasePaperContext {
+  kind: 'single';
+  sourceSnapshot?: PaperSourceSnapshot;
+}
+
+export interface ComparePaperMatrixRow {
+  id: string;
+  dimension:
+    | 'problem'
+    | 'assumption'
+    | 'method'
+    | 'evidence'
+    | 'limitations'
+    | 'fit';
+  label: string;
+  summary: string;
+  entries: Array<{
+    paperInputId: string;
+    paperTitle: string;
+    value: string;
+  }>;
+}
+
+export interface ComparePaperEntry extends PaperInputReference {
+  summary: string;
+  contributions: string[];
+  methodFlow: string[];
+  keyFormulas: Array<{
+    latex?: string;
+    description: string;
+    page?: number;
+  }>;
+  tablesAndFigures: Array<{
+    kind: 'table' | 'figure';
+    label?: string;
+    summary: string;
+    page?: number;
+  }>;
+  experimentSetup: string[];
+  limitations: string[];
+  evidenceRefs: PaperEvidenceRef[];
+  sourceSnapshot?: PaperSourceSnapshot;
+}
+
+export interface ComparePaperContext extends BasePaperContext {
+  kind: 'compare';
+  papers: ComparePaperEntry[];
+  sharedQuestion: string;
+  comparisonMatrix: ComparePaperMatrixRow[];
+}
 
 export interface ToolPolicy {
   allowWebSearch: boolean;
@@ -42,7 +459,10 @@ export interface ToolPolicy {
   allowRepoRead: boolean;
   allowDerivationCheck: boolean;
   allowSandbox: boolean;
+  evidenceDiscipline: EvidenceDiscipline;
 }
+
+export type PaperContext = SinglePaperContext | ComparePaperContext;
 
 // ==================== Stage 1 Input ====================
 
@@ -86,6 +506,7 @@ export interface UserRequirements {
   mode?: GenerationMode;
   toolPolicy?: ToolPolicy;
   webSearch?: boolean; // Enable web search for richer context
+  paperInputs?: PaperInputReference[];
 }
 
 /**
@@ -115,6 +536,7 @@ export interface SceneOutline {
   title: string;
   description: string; // 1-2 sentences describing the purpose
   keyPoints: string[]; // 3-5 core key points
+  sceneContextBrief?: string;
   teachingObjective?: string;
   estimatedDuration?: number; // seconds
   order: number;
@@ -123,6 +545,9 @@ export interface SceneOutline {
   suggestedImageIds?: string[]; // e.g., ["img_1", "img_3"]
   // AI-generated media requests (when PDF images are insufficient)
   mediaGenerations?: MediaGenerationRequest[]; // e.g., [{ type: 'image', prompt: '...', elementId: 'gen_img_1' }]
+  paperSection?: PaperSection;
+  evidenceRefs?: PaperEvidenceRef[];
+  evidenceSummary?: SceneEvidenceSummary;
   // Quiz-specific config
   quizConfig?: {
     questionCount: number;

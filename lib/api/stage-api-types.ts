@@ -5,6 +5,7 @@
  */
 
 import type { Stage, Scene, SceneContent, SceneType, StageMode } from '@/lib/types/stage';
+import type { PaperEvidenceRef, PaperSection, SceneEvidenceSummary } from '@/lib/types/generation';
 import type { PPTElement } from '@/lib/types/slides';
 import type { Action } from '@/lib/types/action';
 
@@ -28,6 +29,9 @@ export interface CreateSceneParams {
   content?: Partial<SceneContent>;
   order?: number;
   actions?: Action[];
+  paperSection?: PaperSection;
+  evidenceRefs?: PaperEvidenceRef[];
+  evidenceSummary?: SceneEvidenceSummary;
 }
 
 /**
