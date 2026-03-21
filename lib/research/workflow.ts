@@ -7,6 +7,8 @@ import type {
   PaperClaimCandidate,
   ResearchArtifact,
   ResearchArtifactStatus,
+  ResearchExecutionMode,
+  ResearchExecutionProvider,
   ResearchPlanIntent,
   ResearchRepoTarget,
   ResearchTaskSelection,
@@ -41,12 +43,15 @@ export interface BuildResearchWorkflowPlanParams {
   intent: ResearchPlanIntent;
   trigger?: ResearchWorkflowTrigger;
   mode?: GenerationMode;
+  provider?: ResearchExecutionProvider;
+  executionMode?: ResearchExecutionMode;
   workspace?: ResearchWorkspace;
   selection?: ResearchTaskSelection;
   toolPolicy?: Partial<ToolPolicy>;
   query?: string;
   claims?: PaperClaimCandidate[];
   repoTarget?: ResearchRepoTarget;
+  knowledgeBase?: ResearchWorkspace['knowledgeBase'];
 }
 
 export interface RunResearchWorkflowPlanParams extends BuildResearchWorkflowPlanParams {
@@ -81,6 +86,8 @@ export function buildResearchWorkflowPlan(
   const mode = normalizeGenerationMode(params.mode);
   const toolPolicy = normalizeToolPolicy(params.toolPolicy);
   const trigger = resolveWorkflowTrigger(params.intent, params.trigger);
+  const provider = params.provider || 'local';
+  const executionMode = params.executionMode || 'foreground';
   const selection = params.intent === 'paper_bootstrap'
     ? undefined
     : normalizeResearchTaskSelection({
@@ -97,7 +104,16 @@ export function buildResearchWorkflowPlan(
   const steps: ResearchWorkflowPlanStep[] = [];
 
   if (params.intent === 'paper_bootstrap') {
-    if (query && toolPolicy.allowWebSearch && toolPolicy.allowAcademicSearch) {
+    const usesOpenAICompareBootstrap =
+      provider === 'openai_responses' &&
+      workspace.paperContext?.kind === 'compare';
+
+    if (
+      !usesOpenAICompareBootstrap &&
+      query &&
+      toolPolicy.allowWebSearch &&
+      toolPolicy.allowAcademicSearch
+    ) {
       steps.push({
         id: 'academic_search',
         task: 'academic_search',
@@ -162,10 +178,14 @@ export function buildResearchWorkflowPlan(
     intent: params.intent,
     trigger,
     mode,
+    provider,
+    executionMode,
     signature: buildResearchPlanSignature({
       intent: params.intent,
       trigger,
       mode,
+      provider,
+      executionMode,
       steps,
       selection,
       query,
@@ -200,6 +220,8 @@ export async function runResearchWorkflowPlan(
     intent: params.intent,
     trigger: params.trigger,
     mode: params.mode,
+    provider: params.provider,
+    executionMode: params.executionMode,
     workspace,
     selection,
     toolPolicy: params.toolPolicy,
@@ -511,6 +533,8 @@ function buildWorkflowPatch(workspace: ResearchWorkspace): ResearchWorkspacePatc
     researchArtifacts: workspace.researchArtifacts,
     claimCandidates: workspace.claimCandidates,
     repoTarget: workspace.repoTarget,
+    knowledgeBase: workspace.knowledgeBase,
+    jobs: workspace.jobs,
     selectedPaperId: workspace.selectedPaperId,
     selectedEvidenceRefIds: workspace.selectedEvidenceRefIds,
     contextSignature: workspace.contextSignature,
@@ -570,6 +594,8 @@ function buildResearchPlanSignature(params: {
   intent: ResearchPlanIntent;
   trigger: ResearchWorkflowTrigger;
   mode: GenerationMode;
+  provider: ResearchExecutionProvider;
+  executionMode: ResearchExecutionMode;
   steps: ResearchWorkflowPlanStep[];
   selection?: ResearchTaskSelection;
   query: string;
@@ -581,6 +607,8 @@ function buildResearchPlanSignature(params: {
     intent: params.intent,
     trigger: params.trigger,
     mode: params.mode,
+    provider: params.provider,
+    executionMode: params.executionMode,
     steps: params.steps.map((step) => step.task),
     query: params.query || '',
     selection: {

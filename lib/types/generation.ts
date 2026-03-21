@@ -65,7 +65,7 @@ export type ClaimVerificationMode = 'local' | 'local+web';
 
 export interface PaperEvidenceRef {
   id: string;
-  kind: 'formula' | 'figure' | 'table' | 'search' | 'claim-gap';
+  kind: 'formula' | 'figure' | 'table' | 'search' | 'retrieval' | 'claim-gap';
   title: string;
   summary: string;
   page?: number;
@@ -135,6 +135,11 @@ export type ResearchTaskKind =
   | 'repo_read';
 
 export type ResearchArtifactStatus = 'ready' | 'needs_review' | 'gated' | 'unavailable' | 'empty';
+export type ResearchExecutionProvider = 'local' | 'openai_responses';
+export type ResearchExecutionMode = 'foreground' | 'background';
+export type ResearchKnowledgeBaseProvider = 'openai_file_search';
+export type ResearchKnowledgeBaseStatus = 'idle' | 'building' | 'ready' | 'failed';
+export type ResearchJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 export type DerivationCheckStatus = 'supported' | 'needs_review' | 'evidence_gap';
 export type ResearchBootstrapStatus =
@@ -173,6 +178,46 @@ export interface ResearchRepoTarget {
   path: string;
   focus?: ResearchRepoFocus[];
   subpath?: string;
+}
+
+export interface ResearchKnowledgeBaseFile {
+  fileId?: string;
+  vectorStoreFileId?: string;
+  filename?: string;
+  paperInputId?: string;
+  paperTitle?: string;
+  attributes?: Record<string, string | number | boolean>;
+}
+
+export interface ResearchKnowledgeBase {
+  provider: ResearchKnowledgeBaseProvider;
+  status: ResearchKnowledgeBaseStatus;
+  contextSignature?: string;
+  vectorStoreId?: string;
+  files: ResearchKnowledgeBaseFile[];
+  lastError?: string;
+  updatedAt: number;
+}
+
+export interface ResearchJob {
+  id: string;
+  intent: ResearchPlanIntent;
+  provider: ResearchExecutionProvider;
+  executionMode: ResearchExecutionMode;
+  status: ResearchJobStatus;
+  message: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number;
+  pollUrl?: string;
+  cancelUrl?: string;
+  canCancel?: boolean;
+  phase?: string;
+  selectionLabel?: string;
+  planSignature?: string;
+  responseId?: string;
+  resultSummary?: string;
+  error?: string;
 }
 
 export interface ClaimVerificationArtifactItem extends PaperClaimVerification {
@@ -284,6 +329,8 @@ export interface ResearchWorkspace {
   researchArtifacts?: ResearchArtifact[];
   claimCandidates?: PaperClaimCandidate[];
   repoTarget?: ResearchRepoTarget;
+  knowledgeBase?: ResearchKnowledgeBase;
+  jobs?: ResearchJob[];
   selectedPaperId?: string | null;
   selectedEvidenceRefIds?: string[];
   contextSignature?: string;
@@ -317,6 +364,8 @@ export interface ResearchWorkflowPlan {
   intent: ResearchPlanIntent;
   trigger: ResearchWorkflowTrigger;
   mode?: GenerationMode;
+  provider?: ResearchExecutionProvider;
+  executionMode?: ResearchExecutionMode;
   signature: string;
   selectionLabel?: string;
   query?: string;

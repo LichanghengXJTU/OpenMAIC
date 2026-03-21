@@ -268,7 +268,11 @@ test('buildResearchNotesMarkdown exports compare notes with matrix and per-paper
           summary: 'Compare dense attention and random feature attention.',
           entries: [
             { paperInputId: 'paper_1', paperTitle: 'Transformer', value: 'Dense self-attention.' },
-            { paperInputId: 'paper_2', paperTitle: 'Performer', value: 'Random feature attention.' },
+            {
+              paperInputId: 'paper_2',
+              paperTitle: 'Performer',
+              value: 'Random feature attention.',
+            },
           ],
         },
       ],
@@ -401,13 +405,22 @@ test('buildResearchNotesMarkdown prefers research artifacts for background and d
             { name: 'T', meaning: 'total latency' },
           ],
           steps: [
-            { index: 1, what: 'State the normalization target', why: 'The formula defines the score.' },
-            { index: 2, what: 'Divide latency by request count', why: 'The ratio explains the scaling.' },
+            {
+              index: 1,
+              what: 'State the normalization target',
+              why: 'The formula defines the score.',
+            },
+            {
+              index: 2,
+              what: 'Divide latency by request count',
+              why: 'The ratio explains the scaling.',
+            },
           ],
           suspiciousJumps: [
             {
               label: 'Missing assumption',
-              detail: 'The source does not state why this normalization is sufficient under all loads.',
+              detail:
+                'The source does not state why this normalization is sufficient under all loads.',
             },
           ],
           relatedSources: [
@@ -439,7 +452,70 @@ test('buildResearchNotesMarkdown prefers research artifacts for background and d
   assert.match(markdown, /Latency score/);
   assert.match(markdown, /Needs Review/);
   assert.match(markdown, /Symbols: L=normalized latency score; T=total latency/);
-  assert.match(markdown, /Step 1: State the normalization target \| The formula defines the score\./);
-  assert.match(markdown, /Suspicious Jumps: Missing assumption - The source does not state why this normalization is sufficient under all loads\./);
+  assert.match(
+    markdown,
+    /Step 1: State the normalization target \| The formula defines the score\./,
+  );
+  assert.match(
+    markdown,
+    /Suspicious Jumps: Missing assumption - The source does not state why this normalization is sufficient under all loads\./,
+  );
   assert.match(markdown, /The derivation still needs a stronger formula-level locator\./);
+});
+
+test('buildResearchNotesMarkdown exports knowledge-base and background job provenance from workspace', () => {
+  const stage = buildStage([]);
+  stage.researchWorkspace = {
+    paperContext: stage.paperContext,
+    knowledgeBase: {
+      provider: 'openai_file_search',
+      status: 'ready',
+      contextSignature: 'ctx_sig_1',
+      vectorStoreId: 'vs_123',
+      files: [
+        {
+          fileId: 'file_1',
+          vectorStoreFileId: 'vsf_1',
+          filename: 'latency-paper.pdf',
+          paperInputId: 'paper_1',
+          paperTitle: 'Latency Paper',
+        },
+      ],
+      updatedAt: 10,
+    },
+    jobs: [
+      {
+        id: 'job_1',
+        intent: 'paper_bootstrap',
+        provider: 'openai_responses',
+        executionMode: 'background',
+        status: 'succeeded',
+        message: 'Research workflow completed',
+        resultSummary: 'Mapped File Search grounding into the classroom context.',
+        selectionLabel: 'Latency Paper',
+        planSignature: 'plan_sig_1',
+        createdAt: 1,
+        updatedAt: 10,
+        completedAt: 10,
+        canCancel: false,
+      },
+    ],
+  } as never;
+
+  const markdown = buildResearchNotesMarkdown(stage, buildScenes());
+
+  assert.match(markdown, /## Research Job Provenance/);
+  assert.match(
+    markdown,
+    /Knowledge Base: Status: Ready; Provider: openai_file_search; Vector Store: vs_123; File count: 1/,
+  );
+  assert.match(
+    markdown,
+    /Knowledge-base file: Latency Paper; paper_input_id=paper_1; file_id=file_1; vector_store_file_id=vsf_1/,
+  );
+  assert.match(
+    markdown,
+    /Job: Paper Bootstrap; Succeeded; openai_responses\/background; scope=Latency Paper; plan=plan_sig_1/,
+  );
+  assert.match(markdown, /Job summary: Mapped File Search grounding into the classroom context\./);
 });

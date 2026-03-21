@@ -310,3 +310,53 @@ Implement the bold Sprint 1 paper-reading slice from the upgrade plan without op
 - no standalone `citation-verify` route yet; evidence is still a structured explainability layer, not claim-level verification
 - no multi-paper comparison flow yet
 - no repo read / derivation check / sandbox execution yet
+
+## 2026-03-21 Experimental Compare Bootstrap Background Jobs
+
+### Goal
+
+Land the current compare/background-job research branch as a single tracked change without changing the global execution priority:
+
+- keep `P0 baseline` as the top blocker
+- submit the experimental compare bootstrap orchestration to the working branch
+- keep the documentation wording conservative so the new surface remains explicitly experimental
+
+### What Changed
+
+- Added a shared research plan orchestration layer in `lib/research/run-plan-service.ts` and routed:
+  - `POST /api/research/run-plan`
+  - `POST /api/research/run`
+  - `POST /api/citation-verify`
+  through the same execution-preparation path
+- Added background research job infrastructure:
+  - `GET/POST /api/research/jobs/[jobId]`
+  - `lib/server/research-job-store.ts`
+  - `lib/server/research-job-runner.ts`
+- Added the experimental OpenAI Responses compare bootstrap path with:
+  - OpenAI File Search knowledge-base persistence
+  - compare bootstrap background polling
+  - best-effort cancellation
+  - local workflow fallback when OpenAI compare bootstrap is unavailable or fails
+- Extended research types/workspace state so `provider`, `executionMode`, `jobs`, `knowledgeBase`, and retrieval evidence refs round-trip through the product flow
+- Updated `generation-preview` and `paper-workbench` to:
+  - start background compare bootstrap runs
+  - poll/cancel jobs
+  - merge background results back into `ResearchWorkspace`
+- Updated `research-notes` export to include knowledge-base and background-job provenance
+- Added regression coverage for:
+  - compare bootstrap provider/execution-mode selection
+  - queued job metadata persistence
+  - local fallback when OpenAI compare bootstrap cannot run
+  - queued/running/succeeded/failed/cancelled research job persistence
+
+### Verification
+
+- `pnpm exec tsc --noEmit`
+- `pnpm preflight:test`
+- `pnpm build`
+
+### Remaining Scope / Status
+
+- The compare bootstrap background path is now committed to the working branch, but it remains explicitly experimental
+- `P0 baseline` is still the real blocker: `outline_sse` empty response and `generation-preview` timeout are still not closed
+- compare classroom regression, baseline samples, and more stable failure acceptance still need to be added before this surface can be described as stable

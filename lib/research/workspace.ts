@@ -12,6 +12,8 @@ import type {
   PaperInputState,
   ResearchBootstrapStatus,
   ResearchArtifact,
+  ResearchJob,
+  ResearchKnowledgeBase,
   ResearchRepoFocus,
   ResearchRepoTarget,
   ResearchSourceSummary,
@@ -127,6 +129,11 @@ export function normalizeResearchWorkspace(
     params.workspace?.repoTarget ?? params.repoTarget,
     researchArtifacts,
   );
+  const knowledgeBase = normalizeKnowledgeBase(
+    isStale ? undefined : params.workspace?.knowledgeBase,
+    contextSignature,
+  );
+  const jobs = normalizeJobs(isStale ? undefined : params.workspace?.jobs);
   const workflow = normalizeResearchWorkflowState(params.workspace?.workflow, isStale);
   const bootstrapSignature = cleanInline(params.workspace?.bootstrapSignature) || undefined;
   const bootstrapStatus = isStale
@@ -142,6 +149,8 @@ export function normalizeResearchWorkspace(
     researchArtifacts,
     claimCandidates,
     repoTarget,
+    knowledgeBase,
+    jobs,
     selectedPaperId,
     selectedEvidenceRefIds,
     contextSignature,
@@ -352,11 +361,84 @@ export function mergeClaimVerificationsIntoWorkspace(params: {
   });
 }
 
+export function upsertResearchJob(params: {
+  language?: Language | string;
+  workspace?: ResearchWorkspace | null;
+  job: ResearchJob;
+}): ResearchWorkspace {
+  const existingJobs = params.workspace?.jobs || [];
+  const nextJobs = [...existingJobs.filter((item) => item.id !== params.job.id), params.job]
+    .sort((a, b) => a.updatedAt - b.updatedAt)
+    .slice(-12);
+
+  return normalizeResearchWorkspace({
+    language: params.language,
+    workspace: {
+      ...(params.workspace || {}),
+      jobs: nextJobs,
+    },
+  });
+}
+
 function normalizePaperInputs(
   paperInputs?: PaperInputState[],
 ): PaperInputState[] | undefined {
   if (!paperInputs || paperInputs.length === 0) return undefined;
   return paperInputs.map((input) => ({ ...input }));
+}
+
+function normalizeKnowledgeBase(
+  knowledgeBase?: ResearchKnowledgeBase,
+  contextSignature?: string,
+): ResearchKnowledgeBase | undefined {
+  if (!knowledgeBase?.provider) return undefined;
+
+  const files = (knowledgeBase.files || []).map((file) => ({
+    ...file,
+    fileId: cleanInline(file.fileId) || undefined,
+    vectorStoreFileId: cleanInline(file.vectorStoreFileId) || undefined,
+    filename: cleanInline(file.filename) || undefined,
+    paperInputId: cleanInline(file.paperInputId) || undefined,
+    paperTitle: cleanInline(file.paperTitle) || undefined,
+    attributes: file.attributes || undefined,
+  }));
+
+  return {
+    provider: knowledgeBase.provider,
+    status: knowledgeBase.status || 'idle',
+    contextSignature:
+      cleanInline(knowledgeBase.contextSignature) || contextSignature || undefined,
+    vectorStoreId: cleanInline(knowledgeBase.vectorStoreId) || undefined,
+    files,
+    lastError: cleanInline(knowledgeBase.lastError) || undefined,
+    updatedAt: normalizeTimestamp(knowledgeBase.updatedAt) || Date.now(),
+  };
+}
+
+function normalizeJobs(jobs?: ResearchJob[]): ResearchJob[] | undefined {
+  if (!jobs || jobs.length === 0) return undefined;
+
+  const normalized = jobs
+    .filter((job) => cleanInline(job.id))
+    .map((job) => ({
+      ...job,
+      message: cleanInline(job.message) || 'Research job update',
+      phase: cleanInline(job.phase) || undefined,
+      selectionLabel: cleanInline(job.selectionLabel) || undefined,
+      planSignature: cleanInline(job.planSignature) || undefined,
+      pollUrl: cleanInline(job.pollUrl) || undefined,
+      cancelUrl: cleanInline(job.cancelUrl) || undefined,
+      responseId: cleanInline(job.responseId) || undefined,
+      resultSummary: cleanInline(job.resultSummary) || undefined,
+      error: cleanInline(job.error) || undefined,
+      createdAt: normalizeTimestamp(job.createdAt) || Date.now(),
+      updatedAt: normalizeTimestamp(job.updatedAt) || Date.now(),
+      completedAt: normalizeTimestamp(job.completedAt) || undefined,
+      canCancel: Boolean(job.canCancel),
+    }))
+    .sort((a, b) => a.updatedAt - b.updatedAt);
+
+  return normalized.length > 0 ? normalized : undefined;
 }
 
 function normalizePaperContext(

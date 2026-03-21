@@ -1,10 +1,15 @@
 import { NextRequest } from 'next/server';
 import { createLogger } from '@/lib/logger';
-import { runResearchTask } from '@/lib/research/run';
 import { apiError, apiSuccess } from '@/lib/server/api-response';
 import { resolveModelFromHeaders } from '@/lib/server/resolve-model';
+import { resolveWebSearchApiKey } from '@/lib/server/provider-config';
+import {
+  executePreparedResearchPlan,
+  prepareResearchPlanExecution,
+  type ResearchRunPlanRequest,
+} from '@/lib/research/run-plan-service';
+import { getClaimVerificationItems, getResearchArtifact } from '@/lib/research/artifacts';
 import type {
-  ClaimVerificationMode,
   PaperClaimCandidate,
   PaperContext,
   ResearchTaskSelection,
@@ -23,7 +28,6 @@ interface CitationVerifyRequest {
   selection?: ResearchTaskSelection;
   paperContext?: PaperContext;
   claims?: PaperClaimCandidate[];
-  strategy?: ClaimVerificationMode;
   toolPolicy?: Partial<ToolPolicy>;
   researchSources?: ResearchSourceSummary[];
 }
@@ -35,29 +39,54 @@ export async function POST(req: NextRequest) {
     const body = (await req.json()) as CitationVerifyRequest;
     const language: Language = body.language === 'en-US' ? 'en-US' : 'zh-CN';
 
-    const { model, modelInfo, modelString } = resolveModelFromHeaders(req);
-    const result = await runResearchTask({
+    const mappedBody: ResearchRunPlanRequest = {
       language,
-      task: 'claim_verify',
-      workspace: body.workspace,
+      intent: 'deepen_selection',
+      trigger: 'manual_deepen',
+      mode: 'paper',
+      provider: 'local',
+      executionMode: 'foreground',
+      workspace: body.workspace || (body.paperContext ? { paperContext: body.paperContext } : undefined),
       selection: body.selection,
-      paperContext: body.paperContext,
+      toolPolicy: body.toolPolicy,
       claims: Array.isArray(body.claims)
         ? body.claims.filter((claim) => claim?.claim)
         : undefined,
-      toolPolicy: body.toolPolicy,
-      researchSources: body.researchSources,
-      model,
-      modelString,
-      maxOutputTokens: modelInfo?.outputWindow,
+    };
+    if (body.researchSources?.length) {
+      mappedBody.workspace = {
+        ...(mappedBody.workspace || {}),
+        researchSources: body.researchSources,
+      };
+    }
+
+    let localModel = null;
+    try {
+      localModel = resolveModelFromHeaders(req);
+    } catch (error) {
+      log.warn('citation-verify local model resolution failed:', error);
+    }
+
+    const execution = prepareResearchPlanExecution({
+      body: mappedBody,
+      headers: req.headers,
+      localModel,
+      webSearchApiKey: resolveWebSearchApiKey(req.headers.get('x-web-search-api-key') || undefined),
     });
+    const result = await executePreparedResearchPlan(execution);
+    const artifact = getResearchArtifact(result.workspacePatch.researchArtifacts, 'claim_verify');
 
     return apiSuccess({
-      claimVerifications: result.claimVerifications,
-      researchSources: result.researchSources,
+      claimVerifications: getClaimVerificationItems(result.workspacePatch.researchArtifacts).map(
+        ({ itemType: _itemType, ...claim }) => claim,
+      ),
       workspacePatch: result.workspacePatch,
-      taskMeta: result.taskMeta,
-      artifact: result.artifact,
+      taskMeta: {
+        task: 'claim_verify',
+        updatedAt: Date.now(),
+        researchContext: result.researchContext,
+      },
+      ...(artifact ? { artifact } : {}),
     });
   } catch (error) {
     log.error('Citation verification failed:', error);

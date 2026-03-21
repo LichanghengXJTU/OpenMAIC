@@ -18,7 +18,7 @@
     "baseline:worktree": "bash scripts/setup-baseline-worktree.sh",
     "baseline:init": "node scripts/init-baseline-run.mjs",
     "baseline:preflight": "node scripts/baseline-preflight.mjs",
-    "preflight:test": "node --experimental-strip-types --experimental-specifier-resolution=node --test app/generation-preview/types.test.ts lib/server/provider-verification.test.mjs lib/baseline/outline-sse-diagnostics.test.mjs lib/generation/outline-diagnostics.test.ts lib/generation/citation-verify.test.ts lib/generation/paper-mode.test.ts lib/generation/tool-policy.test.ts lib/generation/outline-generator.evidence.test.ts lib/generation/scene-generator.evidence.test.ts lib/research/research-tasks.test.ts lib/research/workspace.test.ts lib/research/workflow.test.ts lib/export/research-notes.test.ts"
+    "preflight:test": "node --experimental-strip-types --experimental-specifier-resolution=node --experimental-loader ./scripts/alias-loader.mjs --test app/generation-preview/types.test.ts lib/server/provider-verification.test.mjs lib/server/research-job-store.test.ts lib/baseline/outline-sse-diagnostics.test.mjs lib/generation/outline-diagnostics.test.ts lib/generation/citation-verify.test.ts lib/generation/paper-mode.test.ts lib/generation/tool-policy.test.ts lib/generation/outline-generator.evidence.test.ts lib/generation/scene-generator.evidence.test.ts lib/research/research-tasks.test.ts lib/research/run-plan-service.test.ts lib/research/workspace.test.ts lib/research/workflow.test.ts lib/export/research-notes.test.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.23",

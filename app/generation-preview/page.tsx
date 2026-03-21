@@ -27,6 +27,7 @@ import type {
   OutlineSseDiagnostics,
   PaperContext,
   PaperInputState,
+  ResearchJob,
   ResearchWorkflowPlan,
   ResearchWorkflowRun,
   ResearchTaskMeta,
@@ -61,6 +62,7 @@ import {
 import {
   applyResearchWorkspacePatch,
   normalizeResearchWorkspace,
+  upsertResearchJob,
 } from '@/lib/research/workspace';
 import type {
   OutlineErrorEventPayload,
@@ -70,14 +72,12 @@ import type {
 const log = createLogger('GenerationPreview');
 
 function stripPdfExtension(fileName: string | undefined): string {
-  return String(fileName || '').replace(/\.pdf$/i, '').trim();
+  return String(fileName || '')
+    .replace(/\.pdf$/i, '')
+    .trim();
 }
 
-function prefixPdfImages(
-  inputId: string,
-  images: PdfImage[],
-  shouldPrefix: boolean,
-): PdfImage[] {
+function prefixPdfImages(inputId: string, images: PdfImage[], shouldPrefix: boolean): PdfImage[] {
   if (!shouldPrefix) return images;
   return images.map((image) => ({
     ...image,
@@ -89,7 +89,8 @@ function buildCombinedPdfText(paperInputs: PaperInputState[], language: 'zh-CN' 
   return paperInputs
     .map((input, index) => {
       const title = input.title || stripPdfExtension(input.pdfFileName) || `Paper ${index + 1}`;
-      const heading = language === 'zh-CN' ? `【论文 ${index + 1}】${title}` : `[Paper ${index + 1}] ${title}`;
+      const heading =
+        language === 'zh-CN' ? `【论文 ${index + 1}】${title}` : `[Paper ${index + 1}] ${title}`;
       return `${heading}\n${input.parsedPdfText || ''}`.trim();
     })
     .filter(Boolean)
@@ -133,13 +134,21 @@ function applyResearchResultToSession(
     workspacePatch?: ResearchWorkspacePatch;
     taskMeta?: ResearchTaskMeta;
     researchContext?: string;
+    job?: ResearchJob;
   },
 ): GenerationSessionState {
-  const workspace = applyResearchWorkspacePatch({
+  let workspace = applyResearchWorkspacePatch({
     language: session.requirements.language,
     workspace: session.researchWorkspace,
     patch: data.workspacePatch,
   });
+  if (data.job) {
+    workspace = upsertResearchJob({
+      language: session.requirements.language,
+      workspace,
+      job: data.job,
+    });
+  }
 
   return syncSessionResearchWorkspace({
     ...session,
@@ -163,6 +172,7 @@ function GenerationPreviewContent() {
   const [statusMessage, setStatusMessage] = useState('');
   const [streamingOutlines, setStreamingOutlines] = useState<SceneOutline[] | null>(null);
   const [truncationWarnings, setTruncationWarnings] = useState<string[]>([]);
+  const [activeResearchJob, setActiveResearchJob] = useState<ResearchJob | null>(null);
   const [webSearchSources, setWebSearchSources] = useState<
     Array<{ title: string; url: string; summary?: string }>
   >([]);
@@ -264,7 +274,67 @@ function GenerationPreviewContent() {
       taskRuns?: ResearchWorkflowRun[];
       workspacePatch?: ResearchWorkspacePatch;
       researchContext?: string;
+      job?: ResearchJob;
     };
+  };
+
+  const pollResearchJobUntilResolved = async (
+    currentSession: GenerationSessionState,
+    job: ResearchJob,
+    toolPolicy?: Partial<ToolPolicy>,
+    signal?: AbortSignal,
+  ) => {
+    let nextSession = applyResearchResultToSession(currentSession, { job });
+    setSession(nextSession);
+    setActiveResearchJob(job);
+    sessionStorage.setItem('generationSession', JSON.stringify(nextSession));
+
+    let currentJob = job;
+    while (currentJob.status === 'queued' || currentJob.status === 'running') {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      setStatusMessage(currentJob.message);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const response = await fetch(`/api/research/jobs/${currentJob.id}`, {
+        method: 'GET',
+        headers: getApiHeaders(toolPolicy),
+        signal,
+      });
+      const data = await response.json().catch(() => ({ error: 'Research job polling failed' }));
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || 'Research job polling failed');
+      }
+
+      currentJob = data.job as ResearchJob;
+      nextSession = applyResearchResultToSession(nextSession, {
+        workspacePatch: data.workspacePatch,
+        researchContext: data.researchContext,
+        job: currentJob,
+      });
+      setSession(nextSession);
+      setActiveResearchJob(currentJob);
+      sessionStorage.setItem('generationSession', JSON.stringify(nextSession));
+    }
+
+    setActiveResearchJob(currentJob);
+    if (currentJob.status === 'cancelled') {
+      throw new Error(
+        currentSession.requirements.language === 'zh-CN'
+          ? '研究工作流已取消。'
+          : 'The research workflow was cancelled.',
+      );
+    }
+    if (currentJob.status === 'failed') {
+      throw new Error(
+        currentJob.error ||
+          (currentSession.requirements.language === 'zh-CN'
+            ? '研究工作流执行失败。'
+            : 'The research workflow failed.'),
+      );
+    }
+
+    return nextSession;
   };
 
   const runPaperResearchBootstrap = async (
@@ -293,6 +363,9 @@ function GenerationPreviewContent() {
         intent: 'paper_bootstrap',
         trigger: 'auto_bootstrap',
         mode: currentSession.requirements.mode,
+        provider: currentSession.paperContext?.kind === 'compare' ? 'openai_responses' : 'local',
+        executionMode:
+          currentSession.paperContext?.kind === 'compare' ? 'background' : 'foreground',
         workspace,
         query: buildPaperSearchQuery(currentSession),
         researchContext: currentSession.researchContext,
@@ -301,6 +374,9 @@ function GenerationPreviewContent() {
       toolPolicy,
       signal,
     );
+    if (data.job) {
+      return pollResearchJobUntilResolved(currentSession, data.job, toolPolicy, signal);
+    }
 
     return applyResearchResultToSession(currentSession, data);
   };
@@ -398,9 +474,7 @@ function GenerationPreviewContent() {
       const attemptCount = diagnostics?.attemptCount || 1;
       return {
         finalEventType: 'done',
-        retryCount:
-          diagnostics?.retryCount ??
-          Math.max(attemptCount - 1, 0),
+        retryCount: diagnostics?.retryCount ?? Math.max(attemptCount - 1, 0),
         outlineCount: diagnostics?.outlineCount ?? outlineCount,
         attemptCount,
         failureKind: diagnostics?.failureKind,
@@ -422,9 +496,7 @@ function GenerationPreviewContent() {
       const hasPaperInputsToAnalyze =
         currentSession.requirements.mode === 'paper' &&
         Boolean(
-          currentSession.paperInputs?.some(
-            (input) => input.pdfStorageKey && !input.parsedPdfText,
-          ),
+          currentSession.paperInputs?.some((input) => input.pdfStorageKey && !input.parsedPdfText),
         );
       const hasPdfToAnalyze =
         hasPaperInputsToAnalyze || (!!currentSession.pdfStorageKey && !currentSession.pdfText);
@@ -552,7 +624,9 @@ function GenerationPreviewContent() {
 
               if (prefixedImages.length > MAX_VISION_IMAGES) {
                 warnings.push(
-                  `${input.title || stripPdfExtension(input.pdfFileName)}: ${t('generation.imageTruncated')
+                  `${input.title || stripPdfExtension(input.pdfFileName)}: ${t(
+                    'generation.imageTruncated',
+                  )
                     .replace('{total}', String(prefixedImages.length))
                     .replace('{max}', String(MAX_VISION_IMAGES))}`,
                 );
@@ -603,10 +677,7 @@ function GenerationPreviewContent() {
           updatedSession = syncSessionResearchWorkspace({
             ...currentSession,
             paperInputs: parsedPaperInputs,
-            pdfText: buildCombinedPdfText(
-              parsedPaperInputs,
-              currentSession.requirements.language,
-            ),
+            pdfText: buildCombinedPdfText(parsedPaperInputs, currentSession.requirements.language),
             pdfImages: combinedPdfImages,
             imageStorageIds: combinedImageStorageIds,
             researchWorkspace: normalizeResearchWorkspace({
@@ -622,9 +693,7 @@ function GenerationPreviewContent() {
             }),
             pdfStorageKey: undefined,
             pdfFileName:
-              parsedPaperInputs.length === 1
-                ? parsedPaperInputs[0].pdfFileName
-                : undefined,
+              parsedPaperInputs.length === 1 ? parsedPaperInputs[0].pdfFileName : undefined,
           });
         } else {
           const pdfBlob = await loadPdfBlob(currentSession.pdfStorageKey!);
@@ -798,13 +867,13 @@ function GenerationPreviewContent() {
         }
 
         const searchData = await res.json();
-        const sources = (
-          searchData.sources || []
-        ).map((s: { title: string; url: string; content?: string }) => ({
-          title: s.title,
-          url: s.url,
-          summary: s.content,
-        }));
+        const sources = (searchData.sources || []).map(
+          (s: { title: string; url: string; content?: string }) => ({
+            title: s.title,
+            url: s.url,
+            summary: s.content,
+          }),
+        );
         setWebSearchSources(sources);
 
         const updatedSessionWithSearch = syncSessionResearchWorkspace({
@@ -837,10 +906,7 @@ function GenerationPreviewContent() {
           }),
         });
         setSession(updatedSessionWithPaperContext);
-        sessionStorage.setItem(
-          'generationSession',
-          JSON.stringify(updatedSessionWithPaperContext),
-        );
+        sessionStorage.setItem('generationSession', JSON.stringify(updatedSessionWithPaperContext));
         currentSession = updatedSessionWithPaperContext;
       }
 
@@ -879,16 +945,15 @@ function GenerationPreviewContent() {
             resolvedToolPolicy,
             signal,
           );
+          setActiveResearchJob(null);
           setWebSearchSources(updatedSessionWithBootstrap.researchSources || []);
           setSession(updatedSessionWithBootstrap);
-          sessionStorage.setItem(
-            'generationSession',
-            JSON.stringify(updatedSessionWithBootstrap),
-          );
+          sessionStorage.setItem('generationSession', JSON.stringify(updatedSessionWithBootstrap));
           currentSession = updatedSessionWithBootstrap;
           activeSteps = getActiveSteps(currentSession);
         } catch (verifyError) {
           log.warn('[GenerationPreview] Research bootstrap failed:', verifyError);
+          setActiveResearchJob(null);
           currentSession = syncSessionResearchWorkspace({
             ...currentSession,
             researchWorkspace: applyResearchWorkspacePatch({
@@ -898,9 +963,7 @@ function GenerationPreviewContent() {
                 bootstrapStatus: 'failed',
                 lastBootstrapAt: Date.now(),
                 lastBootstrapError:
-                  verifyError instanceof Error
-                    ? verifyError.message
-                    : String(verifyError),
+                  verifyError instanceof Error ? verifyError.message : String(verifyError),
               },
             }),
           });
@@ -941,12 +1004,14 @@ function GenerationPreviewContent() {
         style: 'professional',
         researchWorkspace: currentSession.researchWorkspace,
         paperContext: currentSession.paperContext,
-        paperInputs: (currentSession.paperInputs || currentSession.requirements.paperInputs || []).map(
-          (input) => ({
-            id: input.id,
-            title: input.title,
-          }),
-        ),
+        paperInputs: (
+          currentSession.paperInputs ||
+          currentSession.requirements.paperInputs ||
+          []
+        ).map((input) => ({
+          id: input.id,
+          title: input.title,
+        })),
         researchSources: (currentSession.researchSources || []).map((source) => ({
           title: source.title,
           url: source.url,
@@ -1101,9 +1166,7 @@ function GenerationPreviewContent() {
                           collected.push(evt.data);
                           setStreamingOutlines([...collected]);
                         } else if (evt.type === 'retry') {
-                          persistOutlineDiagnostics(
-                            buildRetryDiagnostics(evt, collected.length),
-                          );
+                          persistOutlineDiagnostics(buildRetryDiagnostics(evt, collected.length));
                           collected.length = 0;
                           setStreamingOutlines([]);
                           setStatusMessage(
@@ -1111,14 +1174,15 @@ function GenerationPreviewContent() {
                           );
                         } else if (evt.type === 'done') {
                           persistOutlineDiagnostics(
-                            buildDoneDiagnostics(evt.diagnostics, evt.outlines?.length || collected.length),
+                            buildDoneDiagnostics(
+                              evt.diagnostics,
+                              evt.outlines?.length || collected.length,
+                            ),
                           );
                           resolve(evt.outlines || collected);
                           return;
                         } else if (evt.type === 'error') {
-                          persistOutlineDiagnostics(
-                            buildErrorDiagnostics(evt, collected.length),
-                          );
+                          persistOutlineDiagnostics(buildErrorDiagnostics(evt, collected.length));
                           reject(new Error(formatOutlineFailureMessage(evt)));
                           return;
                         }
@@ -1129,9 +1193,7 @@ function GenerationPreviewContent() {
                   }
                   if (done) {
                     if (collected.length > 0) {
-                      persistOutlineDiagnostics(
-                        buildDoneDiagnostics(undefined, collected.length),
-                      );
+                      persistOutlineDiagnostics(buildDoneDiagnostics(undefined, collected.length));
                       resolve(collected);
                     } else {
                       const diagnostics: OutlineSseDiagnostics = {
@@ -1396,6 +1458,39 @@ function GenerationPreviewContent() {
     router.push('/');
   };
 
+  const cancelActiveResearchJob = async () => {
+    if (!activeResearchJob) return;
+
+    try {
+      const response = await fetch(`/api/research/jobs/${activeResearchJob.id}`, {
+        method: 'POST',
+        headers: getApiHeaders(session?.requirements.toolPolicy),
+        body: JSON.stringify({ action: 'cancel' }),
+      });
+      const data = await response.json().catch(() => ({ error: 'Failed to cancel research job' }));
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || 'Failed to cancel research job');
+      }
+
+      if (session) {
+        const nextSession = applyResearchResultToSession(session, {
+          job: data.job as ResearchJob,
+        });
+        setSession(nextSession);
+        sessionStorage.setItem('generationSession', JSON.stringify(nextSession));
+      }
+      setActiveResearchJob(data.job as ResearchJob);
+      abortControllerRef.current?.abort();
+      setError(
+        session?.requirements.language === 'zh-CN'
+          ? '研究工作流已取消，请返回首页后重新发起。'
+          : 'The research workflow was cancelled. Return home to start again.',
+      );
+    } catch (cancelError) {
+      setError(cancelError instanceof Error ? cancelError.message : String(cancelError));
+    }
+  };
+
   // Still loading session from sessionStorage
   if (!sessionLoaded) {
     return (
@@ -1633,6 +1728,17 @@ function GenerationPreviewContent() {
               >
                 <Sparkles className="size-3 animate-pulse" />
                 {t('generation.aiWorking')}
+                {activeResearchJob &&
+                (activeResearchJob.status === 'queued' ||
+                  activeResearchJob.status === 'running') ? (
+                  <button
+                    type="button"
+                    onClick={() => void cancelActiveResearchJob()}
+                    className="ml-2 rounded-full border border-rose-300/30 bg-rose-500/10 px-3 py-1 text-xs font-medium normal-case tracking-normal text-rose-400 transition-colors hover:bg-rose-500/20 hover:text-rose-300"
+                  >
+                    {session.requirements.language === 'zh-CN' ? '取消研究任务' : 'Cancel Research'}
+                  </button>
+                ) : null}
                 {generatedAgents.length > 0 && !showAgentReveal && (
                   <button
                     onClick={() => setShowAgentReveal(true)}

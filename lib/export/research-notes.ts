@@ -6,6 +6,8 @@ import type {
   PaperClaimVerification,
   PaperEvidenceRef,
   PaperSection,
+  ResearchJob,
+  ResearchKnowledgeBase,
 } from '../types/generation.ts';
 import {
   getAcademicSearchItems,
@@ -60,14 +62,20 @@ export function buildResearchNotesMarkdown(stage: Stage | null, scenes: Scene[])
     artifactClaimVerifications.length > 0
       ? artifactClaimVerifications
       : workspace.paperContext.claimVerifications;
-  const artifactBackgroundSources = getAcademicSearchItems(workspace.researchArtifacts).map((item) => ({
-    title: item.title,
-    url: item.url,
-    summary: item.summary,
-  }));
+  const artifactBackgroundSources = getAcademicSearchItems(workspace.researchArtifacts).map(
+    (item) => ({
+      title: item.title,
+      url: item.url,
+      summary: item.summary,
+    }),
+  );
   const backgroundSources =
-    artifactBackgroundSources.length > 0 ? artifactBackgroundSources : workspace.researchSources || [];
-  const derivationChecks = getDerivationCheckItems(workspace.researchArtifacts) as DerivationCheckArtifactItem[];
+    artifactBackgroundSources.length > 0
+      ? artifactBackgroundSources
+      : workspace.researchSources || [];
+  const derivationChecks = getDerivationCheckItems(
+    workspace.researchArtifacts,
+  ) as DerivationCheckArtifactItem[];
   const repoOverview = getRepoOverviewItems(workspace.researchArtifacts)[0];
   const repoEntries = getRepoEntryItems(workspace.researchArtifacts);
   const repoModules = getRepoModuleItems(workspace.researchArtifacts);
@@ -133,6 +141,9 @@ export function buildResearchNotesMarkdown(stage: Stage | null, scenes: Scene[])
       `## ${localize(language, '边界条件与待核查问题', 'Boundary Conditions and Pending Checks')}`,
       ...formatPendingCheckSummary(claimVerifications, context.evidenceRefs, language),
       '',
+      `## ${localize(language, '研究任务溯源', 'Research Job Provenance')}`,
+      ...formatResearchJobProvenance(workspace.jobs, workspace.knowledgeBase, language),
+      '',
       `## ${localize(language, 'Scene 证据风险摘要', 'Scene Evidence Risk Summary')}`,
       ...formatSceneEvidenceRiskSummary(
         orderedScenes,
@@ -148,11 +159,7 @@ export function buildResearchNotesMarkdown(stage: Stage | null, scenes: Scene[])
       ...formatBullets(todoItems, 6),
       '',
       `## ${localize(language, '断言核验附录', 'Citation Appendix')}`,
-      ...formatClaimVerificationAppendix(
-        claimVerifications,
-        context.evidenceRefs,
-        language,
-      ),
+      ...formatClaimVerificationAppendix(claimVerifications, context.evidenceRefs, language),
       '',
       `## ${localize(language, '推导检查附录', 'Derivation Appendix')}`,
       ...formatDerivationAppendix(derivationChecks, language),
@@ -196,7 +203,10 @@ export function buildResearchNotesMarkdown(stage: Stage | null, scenes: Scene[])
     '',
     `## ${localize(language, '方法主线', 'Method Flow')}`,
     ...formatBullets(
-      [...context.methodFlow, ...extractSceneKeyPoints(orderedScenes, ['method', 'approach', '方法', '模型'])],
+      [
+        ...context.methodFlow,
+        ...extractSceneKeyPoints(orderedScenes, ['method', 'approach', '方法', '模型']),
+      ],
       5,
     ),
     '',
@@ -236,6 +246,9 @@ export function buildResearchNotesMarkdown(stage: Stage | null, scenes: Scene[])
     `## ${localize(language, '仍待核查', 'Still Needs Verification')}`,
     ...formatPendingCheckSummary(claimVerifications, context.evidenceRefs, language),
     '',
+    `## ${localize(language, '研究任务溯源', 'Research Job Provenance')}`,
+    ...formatResearchJobProvenance(workspace.jobs, workspace.knowledgeBase, language),
+    '',
     `## ${localize(language, 'Scene 证据风险摘要', 'Scene Evidence Risk Summary')}`,
     ...formatSceneEvidenceRiskSummary(
       orderedScenes,
@@ -245,11 +258,7 @@ export function buildResearchNotesMarkdown(stage: Stage | null, scenes: Scene[])
     ),
     '',
     `## ${localize(language, '断言核验附录', 'Citation Appendix')}`,
-    ...formatClaimVerificationAppendix(
-      claimVerifications,
-      context.evidenceRefs,
-      language,
-    ),
+    ...formatClaimVerificationAppendix(claimVerifications, context.evidenceRefs, language),
     '',
     `## ${localize(language, '推导检查附录', 'Derivation Appendix')}`,
     ...formatDerivationAppendix(derivationChecks, language),
@@ -294,10 +303,16 @@ function buildEvidenceSummary(
         ref.url ? `${ref.title}: ${ref.summary} (${ref.url})` : `${ref.title}: ${ref.summary}`,
       ),
     ...context.experimentSetup,
-    ...extractSceneKeyPoints(
-      orderedScenes,
-      ['formula', 'symbol', 'experiment', 'result', '公式', '符号', '实验', '结果'],
-    ),
+    ...extractSceneKeyPoints(orderedScenes, [
+      'formula',
+      'symbol',
+      'experiment',
+      'result',
+      '公式',
+      '符号',
+      '实验',
+      '结果',
+    ]),
     localize(
       language,
       '如需复查，请回到对应 scene 查看生成内容与课堂讲解笔记。',
@@ -497,10 +512,7 @@ function formatPendingCheckSummary(
   return items.map((item) => `- ${sanitizeText(item)}`);
 }
 
-function formatClaimGapAppendix(
-  evidenceRefs: PaperEvidenceRef[],
-  language: Language,
-): string[] {
+function formatClaimGapAppendix(evidenceRefs: PaperEvidenceRef[], language: Language): string[] {
   const claimGaps = evidenceRefs.filter((ref) => ref.kind === 'claim-gap');
   if (claimGaps.length === 0) {
     return [
@@ -532,13 +544,14 @@ function formatClaimGapAppendix(
   });
 }
 
-function formatEvidenceAppendix(
-  evidenceRefs: PaperEvidenceRef[],
-  language: Language,
-): string[] {
+function formatEvidenceAppendix(evidenceRefs: PaperEvidenceRef[], language: Language): string[] {
   return evidenceRefs.map((ref) => {
     const paperLabel = ref.paperTitle
-      ? localize(language, `；来源论文：${sanitizeText(ref.paperTitle)}`, `; paper: ${sanitizeText(ref.paperTitle)}`)
+      ? localize(
+          language,
+          `；来源论文：${sanitizeText(ref.paperTitle)}`,
+          `; paper: ${sanitizeText(ref.paperTitle)}`,
+        )
       : '';
     const sceneLabel = ref.sceneSection
       ? localize(
@@ -548,9 +561,7 @@ function formatEvidenceAppendix(
         )
       : '';
     const pageLabel =
-      ref.page != null
-        ? localize(language, `；第 ${ref.page} 页`, `; page ${ref.page}`)
-        : '';
+      ref.page != null ? localize(language, `；第 ${ref.page} 页`, `; page ${ref.page}`) : '';
     const urlLabel = ref.url ? `；${ref.url}` : '';
 
     return `- [${getEvidenceKindLabel(ref.kind, language)}] ${sanitizeText(ref.title)}: ${sanitizeText(ref.summary)}${paperLabel}${pageLabel}${sceneLabel}${urlLabel}`;
@@ -590,11 +601,7 @@ function formatClaimVerificationAppendix(
     },
     {
       status: 'not_found',
-      heading: localize(
-        language,
-        '### 未定位到直接证据',
-        '### Not Found / No Direct Support',
-      ),
+      heading: localize(language, '### 未定位到直接证据', '### Not Found / No Direct Support'),
       items: claimVerifications.filter((claim) => claim.status === 'not_found'),
     },
   ];
@@ -636,7 +643,11 @@ function formatRepoWalkthrough(params: {
   repoModules: Array<{ path: string; reason: string; summary: string }>;
   language: Language;
 }): string[] {
-  if (!params.repoTargetPath && params.repoEntries.length === 0 && params.repoModules.length === 0) {
+  if (
+    !params.repoTargetPath &&
+    params.repoEntries.length === 0 &&
+    params.repoModules.length === 0
+  ) {
     return [
       `- ${localize(
         params.language,
@@ -698,7 +709,9 @@ function formatDerivationAppendix(
 
     return [
       `- ${sanitizeText(item.title)}`,
-      item.formulaLatex ? `  ${localize(language, '公式', 'Formula')}: ${sanitizeText(item.formulaLatex)}` : '',
+      item.formulaLatex
+        ? `  ${localize(language, '公式', 'Formula')}: ${sanitizeText(item.formulaLatex)}`
+        : '',
       `  ${localize(language, '状态', 'Status')}: ${getDerivationStatusLabel(item.status, language)}`,
       `  ${localize(language, '说明', 'Rationale')}: ${sanitizeText(item.rationale)}`,
       ...(item.symbols.length > 0
@@ -726,6 +739,109 @@ function formatDerivationAppendix(
   });
 }
 
+function formatResearchJobProvenance(
+  jobs: ResearchJob[] | undefined,
+  knowledgeBase: ResearchKnowledgeBase | undefined,
+  language: Language,
+): string[] {
+  const lines: string[] = [];
+
+  if (knowledgeBase) {
+    const knowledgeBaseSummary = [
+      `${localize(language, '状态', 'Status')}: ${getKnowledgeBaseStatusLabel(knowledgeBase.status, language)}`,
+      knowledgeBase.provider
+        ? `${localize(language, '提供方', 'Provider')}: ${knowledgeBase.provider}`
+        : '',
+      knowledgeBase.vectorStoreId
+        ? `${localize(language, 'Vector Store', 'Vector Store')}: ${knowledgeBase.vectorStoreId}`
+        : '',
+      `${localize(language, '文件数', 'File count')}: ${knowledgeBase.files.length}`,
+    ]
+      .filter(Boolean)
+      .join(language === 'zh-CN' ? '；' : '; ');
+
+    lines.push(`- ${localize(language, '知识库', 'Knowledge Base')}: ${knowledgeBaseSummary}`);
+    if (knowledgeBase.files.length > 0) {
+      for (const file of knowledgeBase.files.slice(0, 6)) {
+        const fileSummary = [
+          sanitizeText(file.paperTitle || file.filename) ||
+            localize(language, '未命名文件', 'Untitled file'),
+          file.paperInputId
+            ? localize(
+                language,
+                `paper_input_id=${sanitizeText(file.paperInputId)}`,
+                `paper_input_id=${sanitizeText(file.paperInputId)}`,
+              )
+            : '',
+          file.fileId ? `file_id=${sanitizeText(file.fileId)}` : '',
+          file.vectorStoreFileId
+            ? `vector_store_file_id=${sanitizeText(file.vectorStoreFileId)}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(language === 'zh-CN' ? '；' : '; ');
+        lines.push(`- ${localize(language, '知识库文件', 'Knowledge-base file')}: ${fileSummary}`);
+      }
+    }
+    if (knowledgeBase.lastError) {
+      lines.push(
+        `- ${localize(language, '知识库错误', 'Knowledge-base error')}: ${sanitizeText(knowledgeBase.lastError)}`,
+      );
+    }
+  }
+
+  const orderedJobs = [...(jobs || [])].sort((a, b) => b.updatedAt - a.updatedAt);
+  if (orderedJobs.length > 0) {
+    for (const job of orderedJobs.slice(0, 6)) {
+      const summary = [
+        getWorkflowIntentLabel(job.intent, language),
+        getResearchJobStatusLabel(job.status, language),
+        `${job.provider}/${job.executionMode}`,
+        job.selectionLabel
+          ? localize(
+              language,
+              `范围=${sanitizeText(job.selectionLabel)}`,
+              `scope=${sanitizeText(job.selectionLabel)}`,
+            )
+          : '',
+        job.planSignature
+          ? localize(
+              language,
+              `plan=${sanitizeText(job.planSignature)}`,
+              `plan=${sanitizeText(job.planSignature)}`,
+            )
+          : '',
+      ]
+        .filter(Boolean)
+        .join(language === 'zh-CN' ? '；' : '; ');
+      lines.push(`- ${localize(language, '任务', 'Job')}: ${summary}`);
+      lines.push(
+        `- ${localize(language, '任务消息', 'Job message')}: ${sanitizeText(job.message) || localize(language, '未记录。', 'Not recorded.')}`,
+      );
+      if (job.resultSummary) {
+        lines.push(
+          `- ${localize(language, '任务摘要', 'Job summary')}: ${sanitizeText(job.resultSummary)}`,
+        );
+      }
+      if (job.error) {
+        lines.push(`- ${localize(language, '任务错误', 'Job error')}: ${sanitizeText(job.error)}`);
+      }
+    }
+  }
+
+  if (lines.length > 0) {
+    return lines;
+  }
+
+  return [
+    `- ${localize(
+      language,
+      '本次导出没有记录到知识库或后台研究任务元数据。',
+      'No knowledge-base or background research job metadata was captured for this export.',
+    )}`,
+  ];
+}
+
 function collectClaimCitationSources(
   claim: PaperClaimVerification,
   evidenceById: Map<string, PaperEvidenceRef>,
@@ -746,7 +862,11 @@ function formatClaimSource(source: ClaimVerificationSource, language: Language):
 
   if (source.paperTitle) {
     locatorParts.push(
-      localize(language, `来源论文 ${sanitizeText(source.paperTitle)}`, `paper ${sanitizeText(source.paperTitle)}`),
+      localize(
+        language,
+        `来源论文 ${sanitizeText(source.paperTitle)}`,
+        `paper ${sanitizeText(source.paperTitle)}`,
+      ),
     );
   }
   if (source.page != null) {
@@ -765,7 +885,11 @@ function formatEvidenceLocator(ref: PaperEvidenceRef, language: Language): strin
 
   if (ref.paperTitle) {
     locatorParts.push(
-      localize(language, `来源论文 ${sanitizeText(ref.paperTitle)}`, `paper ${sanitizeText(ref.paperTitle)}`),
+      localize(
+        language,
+        `来源论文 ${sanitizeText(ref.paperTitle)}`,
+        `paper ${sanitizeText(ref.paperTitle)}`,
+      ),
     );
   }
   if (ref.page != null) {
@@ -779,7 +903,9 @@ function formatEvidenceLocator(ref: PaperEvidenceRef, language: Language): strin
 }
 
 function sanitizeText(text: string | undefined | null): string {
-  return String(text || '').replace(/\s+/g, ' ').trim();
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function truncate(text: string, maxLength: number): string {
@@ -841,6 +967,8 @@ function getEvidenceKindLabel(kind: PaperEvidenceRef['kind'], language: Language
       return localize(language, '表', 'Table');
     case 'search':
       return localize(language, '搜索', 'Search');
+    case 'retrieval':
+      return localize(language, '检索片段', 'Retrieved Snippet');
     case 'claim-gap':
       return localize(language, '待核实', 'Gap');
   }
@@ -860,10 +988,49 @@ function getDerivationStatusLabel(
   }
 }
 
-function getClaimStatusLabel(
-  status: PaperClaimVerification['status'],
+function getKnowledgeBaseStatusLabel(
+  status: ResearchKnowledgeBase['status'],
   language: Language,
 ): string {
+  switch (status) {
+    case 'idle':
+      return localize(language, '未准备', 'Idle');
+    case 'building':
+      return localize(language, '准备中', 'Building');
+    case 'ready':
+      return localize(language, '已就绪', 'Ready');
+    case 'failed':
+      return localize(language, '失败', 'Failed');
+  }
+}
+
+function getResearchJobStatusLabel(status: ResearchJob['status'], language: Language): string {
+  switch (status) {
+    case 'queued':
+      return localize(language, '排队中', 'Queued');
+    case 'running':
+      return localize(language, '运行中', 'Running');
+    case 'succeeded':
+      return localize(language, '已完成', 'Succeeded');
+    case 'failed':
+      return localize(language, '失败', 'Failed');
+    case 'cancelled':
+      return localize(language, '已取消', 'Cancelled');
+  }
+}
+
+function getWorkflowIntentLabel(intent: ResearchJob['intent'], language: Language): string {
+  switch (intent) {
+    case 'paper_bootstrap':
+      return localize(language, '论文 Bootstrap', 'Paper Bootstrap');
+    case 'deepen_selection':
+      return localize(language, '范围深化', 'Scope Deepen');
+    case 'repo_scan':
+      return localize(language, '仓库扫描', 'Repo Scan');
+  }
+}
+
+function getClaimStatusLabel(status: PaperClaimVerification['status'], language: Language): string {
   switch (status) {
     case 'verified':
       return localize(language, '已验证', 'Verified');

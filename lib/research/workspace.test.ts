@@ -7,6 +7,7 @@ import {
   getClaimCandidatesForWorkspace,
   normalizeResearchWorkspace,
   normalizeStageResearchState,
+  upsertResearchJob,
 } from './workspace.ts';
 import type { ResearchWorkspace, SinglePaperContext } from '../types/generation.ts';
 import type { Stage } from '../types/stage.ts';
@@ -204,6 +205,52 @@ test('normalizeResearchWorkspace preserves repoTarget and can infer it from repo
   assert.deepEqual(inferredWorkspace.repoTarget?.focus, ['entrypoints', 'configs']);
 });
 
+test('upsertResearchJob keeps the newest job snapshot and normalizes job history', () => {
+  const baseWorkspace = normalizeResearchWorkspace({
+    language: 'en-US',
+    workspace: {
+      jobs: [
+        {
+          id: 'job_1',
+          intent: 'paper_bootstrap',
+          provider: 'openai_responses',
+          executionMode: 'background',
+          status: 'queued',
+          message: 'Queued',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    } satisfies ResearchWorkspace,
+  });
+
+  const nextWorkspace = upsertResearchJob({
+    language: 'en-US',
+    workspace: baseWorkspace,
+    job: {
+      id: 'job_1',
+      intent: 'paper_bootstrap',
+      provider: 'openai_responses',
+      executionMode: 'background',
+      status: 'succeeded',
+      message: 'Completed',
+      resultSummary: 'Mapped compare grounding into the classroom context.',
+      createdAt: 1,
+      updatedAt: 10,
+      completedAt: 10,
+      canCancel: false,
+    },
+  });
+
+  assert.equal(nextWorkspace.jobs?.length, 1);
+  assert.equal(nextWorkspace.jobs?.[0]?.status, 'succeeded');
+  assert.equal(
+    nextWorkspace.jobs?.[0]?.resultSummary,
+    'Mapped compare grounding into the classroom context.',
+  );
+  assert.equal(nextWorkspace.jobs?.[0]?.canCancel, false);
+});
+
 test('getClaimCandidatesForWorkspace filters compare claims by selected paper scope', () => {
   const compareContext = buildComparePaperContext(
     [
@@ -250,7 +297,11 @@ test('getClaimCandidatesForWorkspace filters compare claims by selected paper sc
   });
 
   assert.ok(filteredClaims.length > 0);
-  assert.ok(filteredClaims.every((claim) => !claim.claim.includes('Transformer:') || claim.claim.includes('Performer')));
+  assert.ok(
+    filteredClaims.every(
+      (claim) => !claim.claim.includes('Transformer:') || claim.claim.includes('Performer'),
+    ),
+  );
 });
 
 test('normalizeStageResearchState backfills researchWorkspace from legacy stage fields', () => {

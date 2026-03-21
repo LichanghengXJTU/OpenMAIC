@@ -1,6 +1,6 @@
 'use client';
 
-import { type ReactNode, useMemo, useState, useTransition } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
   ArrowRight,
   BadgeCheck,
@@ -40,6 +40,7 @@ import {
   applyResearchWorkspacePatch,
   buildResearchSelectionLabel,
   normalizeResearchWorkspace,
+  upsertResearchJob,
 } from '@/lib/research/workspace';
 import {
   getSceneEvidenceStatusLabel,
@@ -52,6 +53,7 @@ import type {
   PaperClaimVerification,
   PaperEvidenceRef,
   PaperSection,
+  ResearchJob,
   ResearchPlanIntent,
   ResearchSourceSummary,
   ResearchRepoFocus,
@@ -83,6 +85,8 @@ const KIND_STYLES: Record<PaperEvidenceRef['kind'], string> = {
     'border-emerald-200/70 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-300',
   search:
     'border-amber-200/70 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300',
+  retrieval:
+    'border-sky-200/70 bg-sky-50 text-sky-700 dark:border-sky-800/60 dark:bg-sky-950/30 dark:text-sky-300',
   'claim-gap':
     'border-rose-200/70 bg-rose-50 text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/30 dark:text-rose-300',
 };
@@ -117,12 +121,7 @@ const DEFAULT_REPO_TARGET: ResearchRepoTarget = {
   focus: ['entrypoints', 'configs'],
 };
 
-const REPO_FOCUS_OPTIONS: ResearchRepoFocus[] = [
-  'entrypoints',
-  'configs',
-  'training',
-  'inference',
-];
+const REPO_FOCUS_OPTIONS: ResearchRepoFocus[] = ['entrypoints', 'configs', 'training', 'inference'];
 
 interface PaperWorkbenchProps {
   currentSceneId?: string | null;
@@ -135,10 +134,13 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
   const setCurrentSceneId = useStageStore((state) => state.setCurrentSceneId);
   const updateStage = useStageStore((state) => state.updateStage);
   const webSearchProviderId = useSettingsStore((state) => state.webSearchProviderId);
-  const webSearchConfig = useSettingsStore((state) => state.webSearchProvidersConfig?.[webSearchProviderId]);
+  const webSearchConfig = useSettingsStore(
+    (state) => state.webSearchProvidersConfig?.[webSearchProviderId],
+  );
   const [expandedClaimIds, setExpandedClaimIds] = useState<Record<string, boolean>>({});
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [runningWorkflowKey, setRunningWorkflowKey] = useState<string | null>(null);
+  const [activeResearchJob, setActiveResearchJob] = useState<ResearchJob | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const language = stage?.language === 'en-US' ? 'en-US' : 'zh-CN';
@@ -159,6 +161,10 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
         : undefined,
     [language, stage],
   );
+  const stageRef = useRef(stage);
+  const workspaceRef = useRef(workspace);
+  const activeResearchJobRef = useRef<ResearchJob | null>(null);
+  const pollAbortControllerRef = useRef<AbortController | null>(null);
   const context = workspace?.paperContext;
   const isCompareContext = context?.kind === 'compare';
   const repoTarget = workspace?.repoTarget || DEFAULT_REPO_TARGET;
@@ -167,12 +173,28 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
     () => workspace?.selectedEvidenceRefIds || [],
     [workspace?.selectedEvidenceRefIds],
   );
-  const canUseWebSupplement = Boolean(stage?.toolPolicy?.allowWebSearch && workspace?.researchSources?.length);
-  const claimVerificationArtifact = getResearchArtifact(workspace?.researchArtifacts, 'claim_verify');
-  const academicSearchArtifact = getResearchArtifact(workspace?.researchArtifacts, 'academic_search');
+  const canUseWebSupplement = Boolean(
+    stage?.toolPolicy?.allowWebSearch && workspace?.researchSources?.length,
+  );
+  const claimVerificationArtifact = getResearchArtifact(
+    workspace?.researchArtifacts,
+    'claim_verify',
+  );
+  const academicSearchArtifact = getResearchArtifact(
+    workspace?.researchArtifacts,
+    'academic_search',
+  );
   const derivationArtifact = getResearchArtifact(workspace?.researchArtifacts, 'derivation_check');
   const repoReadArtifact = getResearchArtifact(workspace?.researchArtifacts, 'repo_read');
   const workflow = workspace?.workflow;
+  const recentJobs = useMemo(
+    () => [...(workspace?.jobs || [])].sort((a, b) => b.updatedAt - a.updatedAt),
+    [workspace?.jobs],
+  );
+  const latestRunningJob = useMemo(
+    () => recentJobs.find((job) => job.status === 'queued' || job.status === 'running') || null,
+    [recentJobs],
+  );
 
   const scenesBySection = useMemo(
     () =>
@@ -234,10 +256,10 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
   );
   const hasRepoCapability = Boolean(
     stage?.toolPolicy?.allowRepoRead ||
-      repoReadArtifact ||
-      repoOverview ||
-      repoEntries.length > 0 ||
-      repoModules.length > 0,
+    repoReadArtifact ||
+    repoOverview ||
+    repoEntries.length > 0 ||
+    repoModules.length > 0,
   );
   const activeRepoPath = repoOverview?.path || repoTarget.path;
 
@@ -280,9 +302,7 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
             .filter((evidenceRefId): evidenceRefId is string => Boolean(evidenceRefId)),
         ];
         if (
-          !claimEvidenceIds.some((evidenceRefId) =>
-            selectedEvidenceRefIds.includes(evidenceRefId),
-          )
+          !claimEvidenceIds.some((evidenceRefId) => selectedEvidenceRefIds.includes(evidenceRefId))
         ) {
           return false;
         }
@@ -319,9 +339,7 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
             ? {
                 paperInputId: selectedPaperId,
                 evidenceRefIds:
-                  selectedEvidenceRefIds.length > 0
-                    ? selectedEvidenceRefIds
-                    : undefined,
+                  selectedEvidenceRefIds.length > 0 ? selectedEvidenceRefIds : undefined,
               }
             : undefined,
       }),
@@ -351,6 +369,49 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
     });
   }, [context, currentSceneId, language, scenes, stage?.toolPolicy?.evidenceDiscipline]);
 
+  useEffect(() => {
+    stageRef.current = stage;
+  }, [stage]);
+
+  useEffect(() => {
+    workspaceRef.current = workspace;
+  }, [workspace]);
+
+  useEffect(() => {
+    activeResearchJobRef.current = activeResearchJob;
+  }, [activeResearchJob]);
+
+  useEffect(() => {
+    return () => {
+      pollAbortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!latestRunningJob) {
+      setActiveResearchJob(recentJobs[0] || null);
+      return;
+    }
+    if (
+      pollAbortControllerRef.current &&
+      activeResearchJobRef.current?.id === latestRunningJob.id
+    ) {
+      return;
+    }
+
+    void pollResearchJobUntilResolved(latestRunningJob).catch((error) => {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
+      setVerificationError(
+        error instanceof Error
+          ? error.message
+          : localize(language, '研究后台任务执行失败。', 'The background research job failed.'),
+      );
+      setRunningWorkflowKey(null);
+    });
+  }, [language, latestRunningJob, recentJobs]);
+
   const toggleClaimEvidence = (claimId: string) => {
     setExpandedClaimIds((current) => ({
       ...current,
@@ -376,34 +437,44 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
 
   const applyWorkspaceUpdate = (data: {
     workspacePatch?: ResearchWorkspacePatch;
+    job?: ResearchJob;
   }) => {
-    if (!stage || !workspace) return;
-    const nextWorkspace = applyResearchWorkspacePatch({
+    const currentStage = stageRef.current;
+    const currentWorkspace = workspaceRef.current;
+    if (!currentStage || !currentWorkspace) return currentWorkspace;
+
+    let nextWorkspace = applyResearchWorkspacePatch({
       language,
-      workspace,
+      workspace: currentWorkspace,
       patch: data.workspacePatch,
     });
+    if (data.job) {
+      nextWorkspace = upsertResearchJob({
+        language,
+        workspace: nextWorkspace,
+        job: data.job,
+      });
+    }
+
+    workspaceRef.current = nextWorkspace;
     updateStage({
       researchWorkspace: nextWorkspace,
     });
+    return nextWorkspace;
   };
 
   const getCurrentSelection = (): ResearchTaskSelection | undefined => {
     if (selectedEvidenceRefIds.length > 0 || selectedPaperId) {
       return {
         paperInputId: selectedPaperId,
-        evidenceRefIds:
-          selectedEvidenceRefIds.length > 0 ? selectedEvidenceRefIds : undefined,
+        evidenceRefIds: selectedEvidenceRefIds.length > 0 ? selectedEvidenceRefIds : undefined,
         selectionLabel: activeSelectionLabel,
       };
     }
     return undefined;
   };
 
-  const persistWorkspaceSelection = (
-    paperInputId: string | null,
-    evidenceRefIds?: string[],
-  ) => {
+  const persistWorkspaceSelection = (paperInputId: string | null, evidenceRefIds?: string[]) => {
     if (!workspace) return;
     const nextWorkspace = applyResearchWorkspacePatch({
       language,
@@ -435,7 +506,7 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
   const toggleRepoFocus = (focus: ResearchRepoFocus) => {
     const currentFocus: ResearchRepoFocus[] = repoTarget.focus?.length
       ? repoTarget.focus
-      : DEFAULT_REPO_TARGET.focus ?? [];
+      : (DEFAULT_REPO_TARGET.focus ?? []);
     const nextFocus = currentFocus.includes(focus)
       ? currentFocus.filter((item) => item !== focus)
       : [...currentFocus, focus];
@@ -444,6 +515,90 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
       ...repoTarget,
       focus: nextFocus.length > 0 ? nextFocus : DEFAULT_REPO_TARGET.focus,
     });
+  };
+
+  const pollResearchJobUntilResolved = async (job: ResearchJob) => {
+    pollAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    pollAbortControllerRef.current = controller;
+
+    let currentJob = job;
+    let currentWorkspace = applyWorkspaceUpdate({ job }) || workspaceRef.current;
+    setActiveResearchJob(job);
+
+    try {
+      while (currentJob.status === 'queued' || currentJob.status === 'running') {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (controller.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+
+        const currentStage = stageRef.current;
+        const response = await fetch(`/api/research/jobs/${currentJob.id}`, {
+          method: 'GET',
+          headers: buildApiHeaders(currentStage?.toolPolicy),
+          signal: controller.signal,
+        });
+        const data = await response.json().catch(() => ({ error: 'Research job polling failed' }));
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.error || localize(language, '研究后台轮询失败。', 'Research job polling failed.'),
+          );
+        }
+
+        currentJob = data.job as ResearchJob;
+        currentWorkspace =
+          applyWorkspaceUpdate({
+            workspacePatch: data.workspacePatch,
+            job: currentJob,
+          }) || currentWorkspace;
+        if (currentWorkspace) {
+          workspaceRef.current = currentWorkspace;
+        }
+        setActiveResearchJob(currentJob);
+      }
+
+      if (currentJob.status === 'failed') {
+        throw new Error(
+          currentJob.error ||
+            localize(language, '研究后台任务执行失败。', 'The background research job failed.'),
+        );
+      }
+      if (currentJob.status === 'cancelled') {
+        throw new Error(
+          localize(language, '研究后台任务已取消。', 'The background research job was cancelled.'),
+        );
+      }
+    } finally {
+      if (pollAbortControllerRef.current === controller) {
+        pollAbortControllerRef.current = null;
+      }
+    }
+  };
+
+  const cancelActiveResearchJob = async () => {
+    const currentJob = activeResearchJobRef.current;
+    const currentStage = stageRef.current;
+    if (!currentJob || !currentStage) return;
+
+    const response = await fetch(`/api/research/jobs/${currentJob.id}`, {
+      method: 'POST',
+      headers: buildApiHeaders(currentStage.toolPolicy),
+      body: JSON.stringify({ action: 'cancel' }),
+    });
+    const data = await response.json().catch(() => ({ error: 'Failed to cancel research job' }));
+    if (!response.ok || !data.success) {
+      throw new Error(
+        data.error ||
+          localize(language, '取消研究任务失败。', 'Failed to cancel the research job.'),
+      );
+    }
+
+    pollAbortControllerRef.current?.abort();
+    pollAbortControllerRef.current = null;
+    const cancelledJob = data.job as ResearchJob;
+    applyWorkspaceUpdate({ job: cancelledJob });
+    setActiveResearchJob(cancelledJob);
   };
 
   const runWorkflowIntent = async (params: {
@@ -458,15 +613,21 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
     query?: string;
     repoTargetOverride?: ResearchRepoTarget;
   }) => {
-    if (!stage || !workspace) return;
+    const currentStage = stageRef.current;
+    const currentWorkspace = workspaceRef.current;
+    if (!currentStage || !currentWorkspace) return;
 
     setVerificationError(null);
     setRunningWorkflowKey(params.actionKey);
 
     try {
+      const shouldUseBackgroundCompareBootstrap =
+        params.intent === 'paper_bootstrap' &&
+        currentStage.generationMode === 'paper' &&
+        currentWorkspace.paperContext?.kind === 'compare';
       const response = await fetch('/api/research/run-plan', {
         method: 'POST',
-        headers: buildApiHeaders(stage.toolPolicy),
+        headers: buildApiHeaders(currentStage.toolPolicy),
         body: JSON.stringify({
           language,
           intent: params.intent,
@@ -476,28 +637,43 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
               : params.intent === 'repo_scan'
                 ? 'manual_repo_scan'
                 : 'auto_bootstrap',
-          mode: stage.generationMode || 'lesson',
-          workspace,
+          mode: currentStage.generationMode || 'lesson',
+          provider: shouldUseBackgroundCompareBootstrap ? 'openai_responses' : 'local',
+          executionMode: shouldUseBackgroundCompareBootstrap ? 'background' : 'foreground',
+          workspace: currentWorkspace,
           selection: params.selection,
           claims: params.claims,
           query: params.query,
           repoTarget: params.repoTargetOverride,
-          toolPolicy: stage.toolPolicy,
+          toolPolicy: currentStage.toolPolicy,
+          knowledgeBase:
+            currentWorkspace.knowledgeBase?.provider === 'openai_file_search'
+              ? {
+                  provider: 'openai_file_search',
+                  vectorStoreId: currentWorkspace.knowledgeBase.vectorStoreId,
+                }
+              : undefined,
         }),
       });
 
       const data = await response.json().catch(() => ({ error: 'Research workflow failed' }));
       if (!response.ok || !data.success) {
         throw new Error(
-          data.error ||
-            localize(language, '研究编排执行失败。', 'Research workflow failed.'),
+          data.error || localize(language, '研究编排执行失败。', 'Research workflow failed.'),
         );
       }
 
-      startTransition(() => {
-        applyWorkspaceUpdate(data);
-      });
+      if (data.job) {
+        await pollResearchJobUntilResolved(data.job as ResearchJob);
+      } else {
+        startTransition(() => {
+          applyWorkspaceUpdate(data);
+        });
+      }
     } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
       setVerificationError(
         error instanceof Error
           ? error.message
@@ -706,6 +882,105 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
               </div>
             ) : null}
 
+            {workspace?.knowledgeBase ? (
+              <div className="rounded-lg border border-border/60 bg-background/70 px-3 py-2 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-semibold text-gray-800 dark:text-gray-100">
+                      {localize(language, '多论文知识库', 'Multi-paper Knowledge Base')}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      {localize(language, '已索引文件：', 'Indexed files: ')}
+                      {workspace.knowledgeBase.files.length}
+                      {workspace.knowledgeBase.vectorStoreId
+                        ? ` · vector store ${workspace.knowledgeBase.vectorStoreId}`
+                        : ''}
+                    </p>
+                  </div>
+                  <span
+                    className={cn(
+                      'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                      getKnowledgeBaseStatusStyle(workspace.knowledgeBase.status),
+                    )}
+                  >
+                    {getKnowledgeBaseStatusLabel(workspace.knowledgeBase.status, language)}
+                  </span>
+                </div>
+                {workspace.knowledgeBase.lastError ? (
+                  <p className="text-[11px] leading-relaxed text-rose-600 dark:text-rose-400">
+                    {workspace.knowledgeBase.lastError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {activeResearchJob ? (
+              <div className="rounded-lg border border-border/60 bg-background/70 px-3 py-2 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-semibold text-gray-800 dark:text-gray-100">
+                      {localize(language, '研究后台任务', 'Background Research Job')}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      {getWorkflowIntentLabel(activeResearchJob.intent, language)}
+                      {' · '}
+                      {activeResearchJob.provider}
+                      {' / '}
+                      {activeResearchJob.executionMode}
+                    </p>
+                  </div>
+                  <span
+                    className={cn(
+                      'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                      getResearchJobStatusStyle(activeResearchJob.status),
+                    )}
+                  >
+                    {getResearchJobStatusLabel(activeResearchJob.status, language)}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
+                  {activeResearchJob.message}
+                </p>
+                {activeResearchJob.resultSummary ? (
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {activeResearchJob.resultSummary}
+                  </p>
+                ) : null}
+                {activeResearchJob.error ? (
+                  <p className="text-[11px] leading-relaxed text-rose-600 dark:text-rose-400">
+                    {activeResearchJob.error}
+                  </p>
+                ) : null}
+                {activeResearchJob.canCancel &&
+                (activeResearchJob.status === 'queued' ||
+                  activeResearchJob.status === 'running') ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-[11px]"
+                      onClick={() =>
+                        void cancelActiveResearchJob().catch((error) => {
+                          setVerificationError(
+                            error instanceof Error
+                              ? error.message
+                              : localize(
+                                  language,
+                                  '取消研究任务失败。',
+                                  'Failed to cancel the research job.',
+                                ),
+                          );
+                        })
+                      }
+                    >
+                      {localize(language, '取消后台任务', 'Cancel Background Job')}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {workflow?.currentPlan ? (
               <div className="rounded-lg border border-border/60 bg-background/70 px-3 py-2 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -729,7 +1004,11 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
                 {currentWorkflowRuns.length > 0 ? (
                   <div className="space-y-2">
                     {currentWorkflowRuns.map((run) => (
-                      <WorkflowRunRow key={`${run.stepId}-${run.completedAt}`} run={run} language={language} />
+                      <WorkflowRunRow
+                        key={`${run.stepId}-${run.completedAt}`}
+                        run={run}
+                        language={language}
+                      />
                     ))}
                   </div>
                 ) : (
@@ -741,6 +1020,39 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
             ) : (
               <p className="text-xs text-muted-foreground">{t('chat.paper.workflowEmpty')}</p>
             )}
+
+            {recentJobs.length > 0 ? (
+              <div className="rounded-lg border border-border/60 bg-background/70 px-3 py-2 space-y-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  {localize(language, '最近任务', 'Recent Jobs')}
+                </div>
+                <div className="space-y-2">
+                  {recentJobs.slice(0, 3).map((job) => (
+                    <div
+                      key={job.id}
+                      className="rounded-lg border border-border/50 bg-background/80 px-2.5 py-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold text-gray-800 dark:text-gray-100">
+                          {getWorkflowIntentLabel(job.intent, language)}
+                        </div>
+                        <span
+                          className={cn(
+                            'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                            getResearchJobStatusStyle(job.status),
+                          )}
+                        >
+                          {getResearchJobStatusLabel(job.status, language)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        {job.message}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </SectionCard>
 
           <SectionCard
@@ -748,77 +1060,77 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
             icon={BookOpenText}
             bodyClassName="space-y-2"
           >
-        <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-          {isCompareContext ? context.sharedQuestion : context.paperSummary}
-        </p>
-        {isCompareContext ? (
-          <div className="space-y-2">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => persistWorkspaceSelection(null)}
-                className={cn(
-                  'inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
-                  selectedPaperId === null
-                    ? 'border-cyan-300 bg-cyan-50 text-cyan-700 dark:border-cyan-700 dark:bg-cyan-950/40 dark:text-cyan-300'
-                    : 'border-border/60 hover:bg-muted/60',
-                )}
-              >
-                {localize(language, '全部论文', 'All Papers')}
-              </button>
-              {context.papers.map((paper) => (
-                <button
-                  key={paper.id}
-                  type="button"
-                  onClick={() => persistWorkspaceSelection(paper.id)}
-                  className={cn(
-                    'inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
-                    selectedPaperId === paper.id
-                      ? 'border-cyan-300 bg-cyan-50 text-cyan-700 dark:border-cyan-700 dark:bg-cyan-950/40 dark:text-cyan-300'
-                      : 'border-border/60 hover:bg-muted/60',
-                  )}
-                >
-                  {paper.title}
-                </button>
-              ))}
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              {localize(
-                language,
-                'compare 课堂会把共享矩阵证据与论文专属证据一起展示；可按论文过滤。',
-                'The compare classroom shows shared matrix evidence alongside paper-specific evidence and supports per-paper filtering.',
-              )}
+            <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+              {isCompareContext ? context.sharedQuestion : context.paperSummary}
             </p>
-          </div>
-        ) : null}
-        <div className="flex flex-wrap gap-2">
-          {SECTION_ORDER.filter((section) => section !== 'quiz' || scenesBySection.has('quiz')).map(
-            (section) => {
-              const scene = scenesBySection.get(section);
-              const isActive = !!scene && scene.id === currentSceneId;
-
-              return (
-                <button
-                  key={section}
-                  type="button"
-                  onClick={() => scene && setCurrentSceneId(scene.id)}
-                  disabled={!scene}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
-                    scene
-                      ? isActive
+            {isCompareContext ? (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => persistWorkspaceSelection(null)}
+                    className={cn(
+                      'inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                      selectedPaperId === null
                         ? 'border-cyan-300 bg-cyan-50 text-cyan-700 dark:border-cyan-700 dark:bg-cyan-950/40 dark:text-cyan-300'
-                        : 'border-border/60 hover:bg-muted/60'
-                      : 'border-dashed border-border/50 text-muted-foreground/60 cursor-not-allowed',
+                        : 'border-border/60 hover:bg-muted/60',
+                    )}
+                  >
+                    {localize(language, '全部论文', 'All Papers')}
+                  </button>
+                  {context.papers.map((paper) => (
+                    <button
+                      key={paper.id}
+                      type="button"
+                      onClick={() => persistWorkspaceSelection(paper.id)}
+                      className={cn(
+                        'inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        selectedPaperId === paper.id
+                          ? 'border-cyan-300 bg-cyan-50 text-cyan-700 dark:border-cyan-700 dark:bg-cyan-950/40 dark:text-cyan-300'
+                          : 'border-border/60 hover:bg-muted/60',
+                      )}
+                    >
+                      {paper.title}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {localize(
+                    language,
+                    'compare 课堂会把共享矩阵证据与论文专属证据一起展示；可按论文过滤。',
+                    'The compare classroom shows shared matrix evidence alongside paper-specific evidence and supports per-paper filtering.',
                   )}
-                >
-                  <span>{getSectionLabel(section, t)}</span>
-                  {scene && <ArrowRight className="size-3" />}
-                </button>
-              );
-            },
-          )}
-        </div>
+                </p>
+              </div>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              {SECTION_ORDER.filter(
+                (section) => section !== 'quiz' || scenesBySection.has('quiz'),
+              ).map((section) => {
+                const scene = scenesBySection.get(section);
+                const isActive = !!scene && scene.id === currentSceneId;
+
+                return (
+                  <button
+                    key={section}
+                    type="button"
+                    onClick={() => scene && setCurrentSceneId(scene.id)}
+                    disabled={!scene}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                      scene
+                        ? isActive
+                          ? 'border-cyan-300 bg-cyan-50 text-cyan-700 dark:border-cyan-700 dark:bg-cyan-950/40 dark:text-cyan-300'
+                          : 'border-border/60 hover:bg-muted/60'
+                        : 'border-dashed border-border/50 text-muted-foreground/60 cursor-not-allowed',
+                    )}
+                  >
+                    <span>{getSectionLabel(section, t)}</span>
+                    {scene && <ArrowRight className="size-3" />}
+                  </button>
+                );
+              })}
+            </div>
           </SectionCard>
 
           {isCompareContext ? (
@@ -826,42 +1138,42 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
               <SectionCard title={localize(language, '论文列表', 'Papers')} icon={FileSearch}>
                 <div className="space-y-2">
                   {context.papers.map((paper) => (
-                <div
-                  key={paper.id}
-                  className={cn(
-                    'rounded-lg border px-3 py-3 space-y-1.5',
-                    selectedPaperId === paper.id
-                      ? 'border-cyan-200 bg-cyan-50/70 dark:border-cyan-800/60 dark:bg-cyan-950/20'
-                      : 'border-border/60 bg-background/70',
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">
-                      {paper.title}
-                    </h4>
-                    <button
-                      type="button"
-                      className="text-[11px] text-cyan-700 dark:text-cyan-300 hover:underline"
-                      onClick={() =>
-                        persistWorkspaceSelection(
-                          selectedPaperId === paper.id ? null : paper.id,
-                        )
-                      }
+                    <div
+                      key={paper.id}
+                      className={cn(
+                        'rounded-lg border px-3 py-3 space-y-1.5',
+                        selectedPaperId === paper.id
+                          ? 'border-cyan-200 bg-cyan-50/70 dark:border-cyan-800/60 dark:bg-cyan-950/20'
+                          : 'border-border/60 bg-background/70',
+                      )}
                     >
-                      {selectedPaperId === paper.id
-                        ? localize(language, '显示全部', 'Show All')
-                        : localize(language, '只看这篇', 'Filter')}
-                    </button>
-                  </div>
-                  <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-                    {paper.summary}
-                  </p>
-                  <BulletList
-                    items={[paper.contributions[0], paper.limitations[0]].filter(
-                      (item): item is string => Boolean(item),
-                    )}
-                  />
-                </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">
+                          {paper.title}
+                        </h4>
+                        <button
+                          type="button"
+                          className="text-[11px] text-cyan-700 dark:text-cyan-300 hover:underline"
+                          onClick={() =>
+                            persistWorkspaceSelection(
+                              selectedPaperId === paper.id ? null : paper.id,
+                            )
+                          }
+                        >
+                          {selectedPaperId === paper.id
+                            ? localize(language, '显示全部', 'Show All')
+                            : localize(language, '只看这篇', 'Filter')}
+                        </button>
+                      </div>
+                      <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+                        {paper.summary}
+                      </p>
+                      <BulletList
+                        items={[paper.contributions[0], paper.limitations[0]].filter(
+                          (item): item is string => Boolean(item),
+                        )}
+                      />
+                    </div>
                   ))}
                 </div>
               </SectionCard>
@@ -869,59 +1181,61 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
               <SectionCard title={localize(language, '比较矩阵', 'Comparison Matrix')} icon={Sigma}>
                 <div className="space-y-2">
                   {context.comparisonMatrix.map((row) => (
-                <div
-                  key={row.id}
-                  className={cn(
-                    'rounded-lg border bg-background/70 px-3 py-3 space-y-2',
-                    selectedEvidenceRefIds.includes(row.id)
-                      ? 'border-cyan-200 bg-cyan-50/60 dark:border-cyan-800/60 dark:bg-cyan-950/20'
-                      : 'border-border/60',
-                  )}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">
-                        {row.label}
-                      </h4>
-                      <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-                        {row.summary}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-[11px]"
-                      onClick={() =>
-                        persistWorkspaceSelection(
-                          selectedPaperId,
-                          selectedEvidenceRefIds.includes(row.id) ? undefined : [row.id],
-                        )
-                      }
+                    <div
+                      key={row.id}
+                      className={cn(
+                        'rounded-lg border bg-background/70 px-3 py-3 space-y-2',
+                        selectedEvidenceRefIds.includes(row.id)
+                          ? 'border-cyan-200 bg-cyan-50/60 dark:border-cyan-800/60 dark:bg-cyan-950/20'
+                          : 'border-border/60',
+                      )}
                     >
-                      {selectedEvidenceRefIds.includes(row.id)
-                        ? localize(language, '取消子集', 'Clear Scope')
-                        : localize(language, '只核这行', 'Scope to Row')}
-                    </Button>
-                  </div>
-                  <div className="space-y-1.5">
-                    {row.entries
-                      .filter((entry) => !selectedPaperId || entry.paperInputId === selectedPaperId)
-                      .map((entry) => (
-                        <div
-                          key={`${row.id}-${entry.paperInputId}`}
-                          className="rounded-md border border-border/50 bg-muted/20 px-2.5 py-2"
-                        >
-                          <div className="text-[11px] font-semibold text-gray-800 dark:text-gray-100">
-                            {entry.paperTitle}
-                          </div>
-                          <div className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
-                            {entry.value}
-                          </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">
+                            {row.label}
+                          </h4>
+                          <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+                            {row.summary}
+                          </p>
                         </div>
-                      ))}
-                  </div>
-                </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 text-[11px]"
+                          onClick={() =>
+                            persistWorkspaceSelection(
+                              selectedPaperId,
+                              selectedEvidenceRefIds.includes(row.id) ? undefined : [row.id],
+                            )
+                          }
+                        >
+                          {selectedEvidenceRefIds.includes(row.id)
+                            ? localize(language, '取消子集', 'Clear Scope')
+                            : localize(language, '只核这行', 'Scope to Row')}
+                        </Button>
+                      </div>
+                      <div className="space-y-1.5">
+                        {row.entries
+                          .filter(
+                            (entry) => !selectedPaperId || entry.paperInputId === selectedPaperId,
+                          )
+                          .map((entry) => (
+                            <div
+                              key={`${row.id}-${entry.paperInputId}`}
+                              className="rounded-md border border-border/50 bg-muted/20 px-2.5 py-2"
+                            >
+                              <div className="text-[11px] font-semibold text-gray-800 dark:text-gray-100">
+                                {entry.paperTitle}
+                              </div>
+                              <div className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
+                                {entry.value}
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
                   ))}
                 </div>
               </SectionCard>
@@ -1088,7 +1402,10 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
         {repoReadArtifact?.warnings?.length ? (
           <div className="space-y-1">
             {repoReadArtifact.warnings.map((warning, index) => (
-              <p key={`repo-warning-${index}`} className="text-[11px] text-amber-600 dark:text-amber-400">
+              <p
+                key={`repo-warning-${index}`}
+                className="text-[11px] text-amber-600 dark:text-amber-400"
+              >
                 {warning}
               </p>
             ))}
@@ -1102,329 +1419,339 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
           icon={BadgeCheck}
           bodyClassName="space-y-3"
         >
-        {claimVerificationArtifact?.summary ? (
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            {claimVerificationArtifact.summary}
-          </p>
-        ) : null}
-        {activeSelectionLabel ? (
-          <div className="rounded-lg border border-cyan-200/70 bg-cyan-50/60 px-3 py-2 text-[11px] text-cyan-700 dark:border-cyan-800/60 dark:bg-cyan-950/20 dark:text-cyan-300">
-            {localize(language, '当前核验范围：', 'Current verification scope: ')}
-            <span className="font-semibold">{activeSelectionLabel}</span>
-          </div>
-        ) : null}
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-7 text-[11px]"
-            disabled={isDeepenRunning || isPending}
-            onClick={() => void handleRunDerivationCheck()}
-          >
-            {isDeepenRunning
-              ? t('chat.paper.workflowDeepenRunning')
-              : t('chat.paper.workflowDeepen')}
-          </Button>
-          {selectedPaperId || selectedEvidenceRefIds.length > 0 ? (
+          {claimVerificationArtifact?.summary ? (
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {claimVerificationArtifact.summary}
+            </p>
+          ) : null}
+          {activeSelectionLabel ? (
+            <div className="rounded-lg border border-cyan-200/70 bg-cyan-50/60 px-3 py-2 text-[11px] text-cyan-700 dark:border-cyan-800/60 dark:bg-cyan-950/20 dark:text-cyan-300">
+              {localize(language, '当前核验范围：', 'Current verification scope: ')}
+              <span className="font-semibold">{activeSelectionLabel}</span>
+            </div>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="h-7 text-[11px]"
-              onClick={() => persistWorkspaceSelection(null)}
+              disabled={isDeepenRunning || isPending}
+              onClick={() => void handleRunDerivationCheck()}
             >
-              {localize(language, '清除筛选', 'Clear Scope')}
+              {isDeepenRunning
+                ? t('chat.paper.workflowDeepenRunning')
+                : t('chat.paper.workflowDeepen')}
             </Button>
-          ) : null}
-        </div>
-        {filteredClaimVerifications.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t('chat.paper.noClaimVerification')}</p>
-        ) : (
-          groupedClaimVerifications.map(({ status, items }) => {
-            if (items.length === 0) return null;
-            return (
-              <div key={status} className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                      CLAIM_STATUS_STYLES[status],
-                    )}
-                  >
-                    {getClaimStatusLabel(status, t)}
-                  </span>
-                  <span className="text-[10px] text-muted-foreground">{items.length}</span>
-                </div>
-                {items.map((claim) => {
-                  const scene = scenesBySection.get(claim.sceneSection);
-                  const isExpanded = !!expandedClaimIds[claim.id];
-                  const linkedEvidence = claim.evidenceRefIds
-                    .map((id) => evidenceById.get(id))
-                    .filter((ref): ref is PaperEvidenceRef => Boolean(ref));
-
-                  return (
-                    <div
-                      key={claim.id}
-                      className="rounded-xl border border-border/60 bg-background/80 px-3 py-3 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={cn(
-                            'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                            CLAIM_STATUS_STYLES[claim.status],
-                          )}
-                        >
-                          {getClaimStatusLabel(claim.status, t)}
-                        </span>
-                        <span className="text-[10px] font-medium text-muted-foreground">
-                          {getSectionLabel(claim.sceneSection, t)}
-                        </span>
-                      </div>
-
-                      <div className="space-y-1">
-                        <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100 leading-snug">
-                          {claim.claim}
-                        </h4>
-                        <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-                          {claim.rationale}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap gap-2">
-                        {scene ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-[11px]"
-                            onClick={() => setCurrentSceneId(scene.id)}
-                          >
-                            {t('chat.paper.goToScene')}
-                          </Button>
-                        ) : null}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 text-[11px]"
-                          onClick={() => toggleClaimEvidence(claim.id)}
-                        >
-                          {isExpanded
-                            ? t('chat.paper.hideEvidence')
-                            : t('chat.paper.viewEvidence')}
-                        </Button>
-                        {canUseWebSupplement ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-[11px]"
-                            disabled={runningWorkflowKey === claim.id || isPending}
-                            onClick={() => void handleSupplementWithWeb(claim)}
-                          >
-                            {runningWorkflowKey === claim.id
-                              ? t('chat.paper.supplementingWithWeb')
-                              : t('chat.paper.supplementWithWeb')}
-                          </Button>
-                        ) : null}
-                      </div>
-
-                      {isExpanded ? (
-                        <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2 space-y-2">
-                          {linkedEvidence.length > 0 ? (
-                            <div className="space-y-1.5">
-                              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                                {t('chat.paper.linkedEvidence')}
-                              </p>
-                              {linkedEvidence.map((ref) => (
-                                <div
-                                  key={ref.id}
-                                  className="rounded-lg border border-border/50 bg-background/80 px-2.5 py-2"
-                                >
-                                  <div className="flex flex-wrap items-center gap-2 mb-1">
-                                    <span
-                                      className={cn(
-                                        'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                                        KIND_STYLES[ref.kind],
-                                      )}
-                                    >
-                                      {getEvidenceKindLabel(ref.kind, t)}
-                                    </span>
-                                    {ref.paperTitle ? (
-                                      <span className="text-[10px] font-medium text-muted-foreground">
-                                        {ref.paperTitle}
-                                      </span>
-                                    ) : null}
-                                    {ref.page != null ? (
-                                      <span className="text-[10px] text-muted-foreground">
-                                        {t('chat.paper.pageLabel').replace('{n}', String(ref.page))}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                  <div className="text-xs font-semibold text-gray-800 dark:text-gray-100">
-                                    {ref.title}
-                                  </div>
-                                  <div className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
-                                    {ref.summary}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          ) : null}
-
-                          {claim.sources.length > 0 ? (
-                            <div className="space-y-1.5">
-                              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                                {t('chat.paper.claimSources')}
-                              </p>
-                              {claim.sources.map((source, index) => (
-                                <ClaimSourceRow key={`${claim.id}-${index}`} source={source} t={t} />
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="text-xs text-muted-foreground">
-                              {t('chat.paper.noClaimSources')}
-                            </p>
-                          )}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })
-        )}
-
-        {verificationError ? (
-          <p className="text-xs text-rose-600 dark:text-rose-400">{verificationError}</p>
-        ) : null}
-        {claimVerificationArtifact?.warnings?.length ? (
-          <div className="space-y-1">
-            {claimVerificationArtifact.warnings.map((warning, index) => (
-              <p key={`claim-warning-${index}`} className="text-[11px] text-amber-600 dark:text-amber-400">
-                {warning}
-              </p>
-            ))}
+            {selectedPaperId || selectedEvidenceRefIds.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-[11px]"
+                onClick={() => persistWorkspaceSelection(null)}
+              >
+                {localize(language, '清除筛选', 'Clear Scope')}
+              </Button>
+            ) : null}
           </div>
-        ) : null}
-        {!canUseWebSupplement && stage?.toolPolicy?.allowWebSearch ? (
-          <p className="text-[11px] text-muted-foreground">{t('chat.paper.noWebSupplement')}</p>
-        ) : null}
+          {filteredClaimVerifications.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t('chat.paper.noClaimVerification')}</p>
+          ) : (
+            groupedClaimVerifications.map(({ status, items }) => {
+              if (items.length === 0) return null;
+              return (
+                <div key={status} className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={cn(
+                        'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                        CLAIM_STATUS_STYLES[status],
+                      )}
+                    >
+                      {getClaimStatusLabel(status, t)}
+                    </span>
+                    <span className="text-[10px] text-muted-foreground">{items.length}</span>
+                  </div>
+                  {items.map((claim) => {
+                    const scene = scenesBySection.get(claim.sceneSection);
+                    const isExpanded = !!expandedClaimIds[claim.id];
+                    const linkedEvidence = claim.evidenceRefIds
+                      .map((id) => evidenceById.get(id))
+                      .filter((ref): ref is PaperEvidenceRef => Boolean(ref));
+
+                    return (
+                      <div
+                        key={claim.id}
+                        className="rounded-xl border border-border/60 bg-background/80 px-3 py-3 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={cn(
+                              'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                              CLAIM_STATUS_STYLES[claim.status],
+                            )}
+                          >
+                            {getClaimStatusLabel(claim.status, t)}
+                          </span>
+                          <span className="text-[10px] font-medium text-muted-foreground">
+                            {getSectionLabel(claim.sceneSection, t)}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1">
+                          <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100 leading-snug">
+                            {claim.claim}
+                          </h4>
+                          <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+                            {claim.rationale}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {scene ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-[11px]"
+                              onClick={() => setCurrentSceneId(scene.id)}
+                            >
+                              {t('chat.paper.goToScene')}
+                            </Button>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 text-[11px]"
+                            onClick={() => toggleClaimEvidence(claim.id)}
+                          >
+                            {isExpanded
+                              ? t('chat.paper.hideEvidence')
+                              : t('chat.paper.viewEvidence')}
+                          </Button>
+                          {canUseWebSupplement ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-[11px]"
+                              disabled={runningWorkflowKey === claim.id || isPending}
+                              onClick={() => void handleSupplementWithWeb(claim)}
+                            >
+                              {runningWorkflowKey === claim.id
+                                ? t('chat.paper.supplementingWithWeb')
+                                : t('chat.paper.supplementWithWeb')}
+                            </Button>
+                          ) : null}
+                        </div>
+
+                        {isExpanded ? (
+                          <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2 space-y-2">
+                            {linkedEvidence.length > 0 ? (
+                              <div className="space-y-1.5">
+                                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                  {t('chat.paper.linkedEvidence')}
+                                </p>
+                                {linkedEvidence.map((ref) => (
+                                  <div
+                                    key={ref.id}
+                                    className="rounded-lg border border-border/50 bg-background/80 px-2.5 py-2"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                                      <span
+                                        className={cn(
+                                          'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                                          KIND_STYLES[ref.kind],
+                                        )}
+                                      >
+                                        {getEvidenceKindLabel(ref.kind, t)}
+                                      </span>
+                                      {ref.paperTitle ? (
+                                        <span className="text-[10px] font-medium text-muted-foreground">
+                                          {ref.paperTitle}
+                                        </span>
+                                      ) : null}
+                                      {ref.page != null ? (
+                                        <span className="text-[10px] text-muted-foreground">
+                                          {t('chat.paper.pageLabel').replace(
+                                            '{n}',
+                                            String(ref.page),
+                                          )}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <div className="text-xs font-semibold text-gray-800 dark:text-gray-100">
+                                      {ref.title}
+                                    </div>
+                                    <div className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
+                                      {ref.summary}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+
+                            {claim.sources.length > 0 ? (
+                              <div className="space-y-1.5">
+                                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                  {t('chat.paper.claimSources')}
+                                </p>
+                                {claim.sources.map((source, index) => (
+                                  <ClaimSourceRow
+                                    key={`${claim.id}-${index}`}
+                                    source={source}
+                                    t={t}
+                                  />
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-muted-foreground">
+                                {t('chat.paper.noClaimSources')}
+                              </p>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })
+          )}
+
+          {verificationError ? (
+            <p className="text-xs text-rose-600 dark:text-rose-400">{verificationError}</p>
+          ) : null}
+          {claimVerificationArtifact?.warnings?.length ? (
+            <div className="space-y-1">
+              {claimVerificationArtifact.warnings.map((warning, index) => (
+                <p
+                  key={`claim-warning-${index}`}
+                  className="text-[11px] text-amber-600 dark:text-amber-400"
+                >
+                  {warning}
+                </p>
+              ))}
+            </div>
+          ) : null}
+          {!canUseWebSupplement && stage?.toolPolicy?.allowWebSearch ? (
+            <p className="text-[11px] text-muted-foreground">{t('chat.paper.noWebSupplement')}</p>
+          ) : null}
         </SectionCard>
       ) : null}
 
       {context ? (
         <SectionCard title={t('chat.paper.evidence')} icon={FlaskConical} bodyClassName="space-y-2">
-        {filteredEvidenceRefs.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t('chat.paper.noEvidence')}</p>
-        ) : (
-          filteredEvidenceRefs.map((ref) => {
-            const scene = ref.sceneSection ? scenesBySection.get(ref.sceneSection) : undefined;
-            const isActive = !!scene && scene.id === currentSceneId;
+          {filteredEvidenceRefs.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t('chat.paper.noEvidence')}</p>
+          ) : (
+            filteredEvidenceRefs.map((ref) => {
+              const scene = ref.sceneSection ? scenesBySection.get(ref.sceneSection) : undefined;
+              const isActive = !!scene && scene.id === currentSceneId;
 
-            return (
-              <div
-                key={ref.id}
-                className={cn(
-                  'rounded-xl border px-3 py-3 space-y-2 transition-colors',
-                  isActive || selectedEvidenceRefIds.includes(ref.id)
-                    ? 'border-cyan-200 bg-cyan-50/70 dark:border-cyan-800/60 dark:bg-cyan-950/20'
-                    : 'border-border/60 bg-background/80',
-                )}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={cn(
-                          'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                          KIND_STYLES[ref.kind],
+              return (
+                <div
+                  key={ref.id}
+                  className={cn(
+                    'rounded-xl border px-3 py-3 space-y-2 transition-colors',
+                    isActive || selectedEvidenceRefIds.includes(ref.id)
+                      ? 'border-cyan-200 bg-cyan-50/70 dark:border-cyan-800/60 dark:bg-cyan-950/20'
+                      : 'border-border/60 bg-background/80',
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={cn(
+                            'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                            KIND_STYLES[ref.kind],
+                          )}
+                        >
+                          {getEvidenceKindLabel(ref.kind, t)}
+                        </span>
+                        {ref.sceneSection && (
+                          <span className="text-[10px] font-medium text-muted-foreground">
+                            {getSectionLabel(ref.sceneSection, t)}
+                          </span>
                         )}
-                      >
-                        {getEvidenceKindLabel(ref.kind, t)}
-                      </span>
-                      {ref.sceneSection && (
-                        <span className="text-[10px] font-medium text-muted-foreground">
-                          {getSectionLabel(ref.sceneSection, t)}
-                        </span>
-                      )}
-                      {ref.paperTitle && (
-                        <span className="text-[10px] font-medium text-muted-foreground">
-                          {ref.paperTitle}
-                        </span>
-                      )}
-                      {ref.page != null && (
-                        <span className="text-[10px] font-medium text-muted-foreground">
-                          {t('chat.paper.pageLabel').replace('{n}', String(ref.page))}
-                        </span>
-                      )}
+                        {ref.paperTitle && (
+                          <span className="text-[10px] font-medium text-muted-foreground">
+                            {ref.paperTitle}
+                          </span>
+                        )}
+                        {ref.page != null && (
+                          <span className="text-[10px] font-medium text-muted-foreground">
+                            {t('chat.paper.pageLabel').replace('{n}', String(ref.page))}
+                          </span>
+                        )}
+                      </div>
+                      <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100 leading-snug">
+                        {ref.title}
+                      </h4>
+                      <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+                        {ref.summary}
+                      </p>
                     </div>
-                    <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100 leading-snug">
-                      {ref.title}
-                    </h4>
-                    <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-                      {ref.summary}
-                    </p>
-                  </div>
-                  <div className="shrink-0 flex flex-col items-end gap-2">
-                    {scene ? (
+                    <div className="shrink-0 flex flex-col items-end gap-2">
+                      {scene ? (
+                        <button
+                          type="button"
+                          onClick={() => setCurrentSceneId(scene.id)}
+                          className="rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium hover:bg-muted/60 transition-colors"
+                        >
+                          {t('chat.paper.goToScene')}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        onClick={() => setCurrentSceneId(scene.id)}
+                        onClick={() =>
+                          persistWorkspaceSelection(
+                            selectedPaperId,
+                            selectedEvidenceRefIds.includes(ref.id) ? undefined : [ref.id],
+                          )
+                        }
                         className="rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium hover:bg-muted/60 transition-colors"
                       >
-                        {t('chat.paper.goToScene')}
+                        {selectedEvidenceRefIds.includes(ref.id)
+                          ? localize(language, '取消子集', 'Clear Scope')
+                          : localize(language, '只核这条', 'Scope to Evidence')}
                       </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        persistWorkspaceSelection(
-                          selectedPaperId,
-                          selectedEvidenceRefIds.includes(ref.id) ? undefined : [ref.id],
-                        )
-                      }
-                      className="rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium hover:bg-muted/60 transition-colors"
-                    >
-                      {selectedEvidenceRefIds.includes(ref.id)
-                        ? localize(language, '取消子集', 'Clear Scope')
-                        : localize(language, '只核这条', 'Scope to Evidence')}
-                    </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ref.url ? (
+                      <InlineCitationCard>
+                        <InlineCitationCardTrigger
+                          sources={[ref.url]}
+                          className="text-[10px] font-medium"
+                        />
+                        <InlineCitationCardBody>
+                          <InlineCitationSource
+                            title={ref.title}
+                            url={ref.url}
+                            description={ref.summary}
+                          />
+                        </InlineCitationCardBody>
+                      </InlineCitationCard>
+                    ) : (
+                      <span className="inline-flex items-center rounded-full border border-border/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+                        {t('chat.paper.localEvidence')}
+                      </span>
+                    )}
+                    {scene && (
+                      <span className="text-[10px] text-muted-foreground">
+                        {t('chat.paper.sceneLabel').replace('{title}', scene.title)}
+                      </span>
+                    )}
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {ref.url ? (
-                    <InlineCitationCard>
-                      <InlineCitationCardTrigger
-                        sources={[ref.url]}
-                        className="text-[10px] font-medium"
-                      />
-                      <InlineCitationCardBody>
-                        <InlineCitationSource
-                          title={ref.title}
-                          url={ref.url}
-                          description={ref.summary}
-                        />
-                      </InlineCitationCardBody>
-                    </InlineCitationCard>
-                  ) : (
-                    <span className="inline-flex items-center rounded-full border border-border/60 px-2 py-0.5 text-[10px] text-muted-foreground">
-                      {t('chat.paper.localEvidence')}
-                    </span>
-                  )}
-                  {scene && (
-                    <span className="text-[10px] text-muted-foreground">
-                      {t('chat.paper.sceneLabel').replace('{title}', scene.title)}
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
+              );
+            })
+          )}
         </SectionCard>
       ) : null}
 
@@ -1555,7 +1882,8 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
                           className="rounded-lg border border-border/50 bg-muted/20 px-2.5 py-2 space-y-1"
                         >
                           <div className="text-[11px] font-semibold text-gray-800 dark:text-gray-100">
-                            {localize(language, `步骤 ${step.index}`, `Step ${step.index}`)}: {step.what}
+                            {localize(language, `步骤 ${step.index}`, `Step ${step.index}`)}:{' '}
+                            {step.what}
                           </div>
                           <div className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
                             {step.why}
@@ -1604,7 +1932,10 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
         {derivationArtifact?.warnings?.length ? (
           <div className="space-y-1">
             {derivationArtifact.warnings.map((warning, index) => (
-              <p key={`derivation-warning-${index}`} className="text-[11px] text-amber-600 dark:text-amber-400">
+              <p
+                key={`derivation-warning-${index}`}
+                className="text-[11px] text-amber-600 dark:text-amber-400"
+              >
                 {warning}
               </p>
             ))}
@@ -1614,40 +1945,43 @@ export function ResearchWorkbench({ currentSceneId }: PaperWorkbenchProps) {
 
       {context || backgroundSources.length > 0 ? (
         <SectionCard title={t('chat.paper.backgroundSources')} icon={ExternalLink}>
-        {academicSearchArtifact?.summary ? (
-          <p className="mb-2 text-[11px] leading-relaxed text-muted-foreground">
-            {academicSearchArtifact.summary}
-          </p>
-        ) : null}
-        {backgroundSources.length > 0 ? (
-          <div className="space-y-2">
-            {backgroundSources.map((source) => (
-              <a
-                key={source.url}
-                href={source.url}
-                target="_blank"
-                rel="noreferrer"
-                className="block rounded-lg border border-border/60 px-3 py-2 hover:bg-muted/50 transition-colors"
-              >
-                <div className="text-xs font-semibold text-gray-800 dark:text-gray-100">
-                  {source.title}
-                </div>
-                <div className="text-[10px] text-muted-foreground break-all">{source.url}</div>
-              </a>
-            ))}
-          </div>
-        ) : (
-          <p className="text-xs text-muted-foreground">{t('chat.paper.noBackgroundSources')}</p>
-        )}
-        {academicSearchArtifact?.warnings?.length ? (
-          <div className="mt-2 space-y-1">
-            {academicSearchArtifact.warnings.map((warning, index) => (
-              <p key={`background-warning-${index}`} className="text-[11px] text-amber-600 dark:text-amber-400">
-                {warning}
-              </p>
-            ))}
-          </div>
-        ) : null}
+          {academicSearchArtifact?.summary ? (
+            <p className="mb-2 text-[11px] leading-relaxed text-muted-foreground">
+              {academicSearchArtifact.summary}
+            </p>
+          ) : null}
+          {backgroundSources.length > 0 ? (
+            <div className="space-y-2">
+              {backgroundSources.map((source) => (
+                <a
+                  key={source.url}
+                  href={source.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block rounded-lg border border-border/60 px-3 py-2 hover:bg-muted/50 transition-colors"
+                >
+                  <div className="text-xs font-semibold text-gray-800 dark:text-gray-100">
+                    {source.title}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground break-all">{source.url}</div>
+                </a>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t('chat.paper.noBackgroundSources')}</p>
+          )}
+          {academicSearchArtifact?.warnings?.length ? (
+            <div className="mt-2 space-y-1">
+              {academicSearchArtifact.warnings.map((warning, index) => (
+                <p
+                  key={`background-warning-${index}`}
+                  className="text-[11px] text-amber-600 dark:text-amber-400"
+                >
+                  {warning}
+                </p>
+              ))}
+            </div>
+          ) : null}
         </SectionCard>
       ) : null}
     </div>
@@ -1687,14 +2021,15 @@ function WorkflowRunRow({
         </p>
       ) : null}
       {run.error ? (
-        <p className="text-[11px] leading-relaxed text-rose-600 dark:text-rose-400">
-          {run.error}
-        </p>
+        <p className="text-[11px] leading-relaxed text-rose-600 dark:text-rose-400">{run.error}</p>
       ) : null}
       {run.warnings?.length ? (
         <div className="space-y-1">
           {run.warnings.map((warning, index) => (
-            <p key={`${run.stepId}-warning-${index}`} className="text-[11px] text-amber-600 dark:text-amber-400">
+            <p
+              key={`${run.stepId}-warning-${index}`}
+              className="text-[11px] text-amber-600 dark:text-amber-400"
+            >
               {warning}
             </p>
           ))}
@@ -1890,10 +2225,7 @@ function getDerivationStatusLabel(
   }
 }
 
-function getEvidenceKindLabel(
-  kind: PaperEvidenceRef['kind'],
-  t: (key: string) => string,
-): string {
+function getEvidenceKindLabel(kind: PaperEvidenceRef['kind'], t: (key: string) => string): string {
   switch (kind) {
     case 'formula':
       return t('chat.paper.kindFormula');
@@ -1903,15 +2235,77 @@ function getEvidenceKindLabel(
       return t('chat.paper.kindTable');
     case 'search':
       return t('chat.paper.kindSearch');
+    case 'retrieval':
+      return 'Retrieved Snippet';
     case 'claim-gap':
       return t('chat.paper.kindGap');
   }
 }
 
-function getRepoFocusLabel(
-  focus: ResearchRepoFocus,
+function getKnowledgeBaseStatusLabel(
+  status: NonNullable<ResearchWorkspacePatch['knowledgeBase']>['status'],
   language: 'zh-CN' | 'en-US',
 ): string {
+  switch (status) {
+    case 'idle':
+      return localize(language, '未准备', 'Idle');
+    case 'building':
+      return localize(language, '准备中', 'Building');
+    case 'ready':
+      return localize(language, '已就绪', 'Ready');
+    case 'failed':
+      return localize(language, '失败', 'Failed');
+  }
+}
+
+function getKnowledgeBaseStatusStyle(
+  status: NonNullable<ResearchWorkspacePatch['knowledgeBase']>['status'],
+): string {
+  switch (status) {
+    case 'ready':
+      return CLAIM_STATUS_STYLES.verified;
+    case 'failed':
+      return 'border-rose-200/70 bg-rose-50 text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/30 dark:text-rose-300';
+    case 'building':
+      return 'border-sky-200/70 bg-sky-50 text-sky-700 dark:border-sky-800/60 dark:bg-sky-950/30 dark:text-sky-300';
+    case 'idle':
+      return 'border-slate-200/70 bg-slate-50 text-slate-700 dark:border-slate-700/60 dark:bg-slate-900/40 dark:text-slate-300';
+  }
+}
+
+function getResearchJobStatusLabel(
+  status: ResearchJob['status'],
+  language: 'zh-CN' | 'en-US',
+): string {
+  switch (status) {
+    case 'queued':
+      return localize(language, '排队中', 'Queued');
+    case 'running':
+      return localize(language, '运行中', 'Running');
+    case 'succeeded':
+      return localize(language, '已完成', 'Succeeded');
+    case 'failed':
+      return localize(language, '失败', 'Failed');
+    case 'cancelled':
+      return localize(language, '已取消', 'Cancelled');
+  }
+}
+
+function getResearchJobStatusStyle(status: ResearchJob['status']): string {
+  switch (status) {
+    case 'succeeded':
+      return CLAIM_STATUS_STYLES.verified;
+    case 'failed':
+      return 'border-rose-200/70 bg-rose-50 text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/30 dark:text-rose-300';
+    case 'queued':
+    case 'running':
+      return 'border-sky-200/70 bg-sky-50 text-sky-700 dark:border-sky-800/60 dark:bg-sky-950/30 dark:text-sky-300';
+    case 'cancelled':
+      return 'border-slate-200/70 bg-slate-50 text-slate-700 dark:border-slate-700/60 dark:bg-slate-900/40 dark:text-slate-300';
+  }
+}
+
+function getRepoFocusLabel(focus: ResearchRepoFocus, language: 'zh-CN' | 'en-US'): string {
   switch (focus) {
     case 'entrypoints':
       return localize(language, '入口', 'Entrypoints');
@@ -1924,10 +2318,7 @@ function getRepoFocusLabel(
   }
 }
 
-function getWorkflowIntentLabel(
-  intent: ResearchPlanIntent,
-  language: 'zh-CN' | 'en-US',
-): string {
+function getWorkflowIntentLabel(intent: ResearchPlanIntent, language: 'zh-CN' | 'en-US'): string {
   switch (intent) {
     case 'paper_bootstrap':
       return localize(language, '论文 Bootstrap', 'Paper Bootstrap');

@@ -1,16 +1,21 @@
 import { NextRequest } from 'next/server';
 import { createLogger } from '@/lib/logger';
-import { runResearchTask } from '@/lib/research/run';
 import { apiError, apiSuccess } from '@/lib/server/api-response';
 import { resolveModelFromHeaders } from '@/lib/server/resolve-model';
 import { resolveWebSearchApiKey } from '@/lib/server/provider-config';
+import {
+  executePreparedResearchPlan,
+  prepareResearchPlanExecution,
+  type ResearchRunPlanRequest,
+} from '@/lib/research/run-plan-service';
+import { getResearchArtifact } from '@/lib/research/artifacts';
 import type {
   PaperClaimCandidate,
   PaperContext,
   ResearchRepoTarget,
   ResearchSourceSummary,
-  ResearchTaskSelection,
   ResearchTaskKind,
+  ResearchTaskSelection,
   ResearchWorkspace,
   ToolPolicy,
 } from '@/lib/types/generation';
@@ -39,53 +44,75 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as ResearchRunRequest;
     const language: Language = body.language === 'en-US' ? 'en-US' : 'zh-CN';
-
     if (!body.task) {
       return apiError('MISSING_REQUIRED_FIELD', 400, 'task is required');
     }
 
-    if (body.task === 'repo_read' && !body.repoTarget?.path) {
-      return apiError('MISSING_REQUIRED_FIELD', 400, 'repoTarget.path is required for repo_read');
+    let localModel = null;
+    try {
+      localModel = resolveModelFromHeaders(req);
+    } catch (error) {
+      log.warn('research/run local model resolution failed:', error);
     }
 
-    let resolvedModel = null;
-    if (body.task === 'claim_verify') {
-      resolvedModel = resolveModelFromHeaders(req);
-    } else if (body.task === 'derivation_check' || body.task === 'repo_read') {
-      try {
-        resolvedModel = resolveModelFromHeaders(req);
-      } catch (error) {
-        log.warn('optional research model resolution failed:', error);
-      }
-    }
-    const webSearchApiKey = resolveWebSearchApiKey(req.headers.get('x-web-search-api-key') || undefined);
-
-    const result = await runResearchTask({
+    const mappedBody: ResearchRunPlanRequest = {
       language,
-      task: body.task,
-      workspace: body.workspace,
-      selection: body.selection,
+      intent:
+        body.task === 'repo_read'
+          ? 'repo_scan'
+          : body.task === 'academic_search'
+            ? 'paper_bootstrap'
+            : 'deepen_selection',
+      trigger:
+        body.task === 'repo_read'
+          ? 'manual_repo_scan'
+          : body.task === 'academic_search'
+            ? 'auto_bootstrap'
+            : 'manual_deepen',
+      mode: body.task === 'repo_read' ? 'explore' : body.workspace?.paperContext ? 'paper' : undefined,
+      provider: 'local',
+      executionMode: 'foreground',
+      workspace: body.workspace || (body.paperContext ? { paperContext: body.paperContext } : undefined),
+      selection:
+        body.targetEvidenceRefIds?.length && !body.selection
+          ? {
+              evidenceRefIds: body.targetEvidenceRefIds,
+            }
+          : body.selection,
       toolPolicy: body.toolPolicy,
-      paperContext: body.paperContext,
-      claims: body.claims,
       query: body.query,
-      researchSources: body.researchSources,
+      claims: body.claims,
       repoTarget: body.repoTarget,
-      targetEvidenceRefIds: body.targetEvidenceRefIds,
-      model: resolvedModel?.model,
-      modelString: resolvedModel?.modelString,
-      maxOutputTokens: resolvedModel?.modelInfo?.outputWindow,
-      webSearchApiKey,
+      researchContext: undefined,
+    };
+    if (body.researchSources?.length) {
+      mappedBody.workspace = {
+        ...(mappedBody.workspace || {}),
+        researchSources: body.researchSources,
+      };
+    }
+
+    const execution = prepareResearchPlanExecution({
+      body: mappedBody,
+      headers: req.headers,
+      localModel,
+      webSearchApiKey: resolveWebSearchApiKey(req.headers.get('x-web-search-api-key') || undefined),
     });
+    const result = await executePreparedResearchPlan(execution);
+    const artifact = getResearchArtifact(result.workspacePatch.researchArtifacts, body.task);
+    const latestRun = [...result.taskRuns].reverse().find((run) => run.task === body.task);
 
     return apiSuccess({
-      artifact: result.artifact,
+      ...(artifact ? { artifact } : {}),
       workspacePatch: result.workspacePatch,
-      taskMeta: result.taskMeta,
-      ...(result.claimVerifications
-        ? { claimVerifications: result.claimVerifications }
-        : {}),
-      ...(result.researchSources ? { researchSources: result.researchSources } : {}),
+      taskMeta: latestRun
+        ? {
+            task: latestRun.task,
+            updatedAt: latestRun.completedAt,
+            selectionLabel: latestRun.selectionLabel,
+            researchContext: result.researchContext,
+          }
+        : undefined,
       ...(result.researchContext ? { researchContext: result.researchContext } : {}),
     });
   } catch (error) {

@@ -1,14 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildComparePaperContext } from '../generation/paper-mode.ts';
-import {
-  buildAcademicSearchArtifact,
-  buildClaimVerifyArtifact,
-} from './artifact-builders.ts';
-import {
-  buildResearchWorkflowPlan,
-  runResearchWorkflowPlan,
-} from './workflow.ts';
+import { buildAcademicSearchArtifact, buildClaimVerifyArtifact } from './artifact-builders.ts';
+import { buildResearchWorkflowPlan, runResearchWorkflowPlan } from './workflow.ts';
 import { normalizeResearchWorkspace } from './workspace.ts';
 import type {
   PaperClaimVerification,
@@ -177,6 +171,74 @@ test('buildResearchWorkflowPlan keeps deepen_selection scoped to claim_verify an
     ['claim_verify', 'derivation_check'],
   );
   assert.equal(plan.trigger, 'manual_deepen');
+});
+
+test('buildResearchWorkflowPlan records openai compare bootstrap as background claim_verify only', () => {
+  const compareContext = buildComparePaperContext(
+    [
+      {
+        input: { id: 'paper_1', title: 'Transformer' },
+        context: buildSingleContext(
+          'Transformer',
+          'Transformer uses dense attention.',
+          'Uses full attention.',
+          'Strong translation results.',
+          'Quadratic cost remains high.',
+        ),
+      },
+      {
+        input: { id: 'paper_2', title: 'Performer' },
+        context: buildSingleContext(
+          'Performer',
+          'Performer approximates long-context attention.',
+          'Uses random feature attention.',
+          'Efficient long-context benchmarks.',
+          'Approximation quality depends on features.',
+        ),
+      },
+    ],
+    'Compare Transformer and Performer.',
+    'en-US',
+  );
+  const workspace = normalizeResearchWorkspace({
+    language: 'en-US',
+    mode: 'paper',
+    requirement: 'Compare Transformer and Performer.',
+    toolPolicy: {
+      allowWebSearch: true,
+      allowAcademicSearch: true,
+      allowDerivationCheck: true,
+    },
+    workspace: {
+      paperContext: compareContext,
+      paperInputs: [
+        { id: 'paper_1', title: 'Transformer' },
+        { id: 'paper_2', title: 'Performer' },
+      ],
+    } satisfies ResearchWorkspace,
+  });
+
+  const plan = buildResearchWorkflowPlan({
+    language: 'en-US',
+    intent: 'paper_bootstrap',
+    mode: 'paper',
+    provider: 'openai_responses',
+    executionMode: 'background',
+    workspace,
+    toolPolicy: {
+      allowWebSearch: true,
+      allowAcademicSearch: true,
+      allowDerivationCheck: true,
+    },
+    query: 'Compare Transformer and Performer.',
+  });
+
+  assert.equal(plan.provider, 'openai_responses');
+  assert.equal(plan.executionMode, 'background');
+  assert.deepEqual(
+    plan.steps.map((step) => step.task),
+    ['claim_verify'],
+  );
 });
 
 test('runResearchWorkflowPlan keeps claim_verify running after an optional academic_search failure', async () => {
